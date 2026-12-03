@@ -26,6 +26,7 @@ Before starting, make sure you have:
 
 - A VPS server (Ubuntu 22.04 LTS or Fedora 38+ recommended)
 - SSH access to your server with sudo privileges
+- A Hetzner Storage Box (media is stored there; about EUR 20 a month for 10 TB) with an SSH key added, see [Hetzner Storage](../operator-guide/hetzner-storage.md)
 - A domain name pointing at the server (required for the HTTPS/Caddy setup below; skip Steps 4-5 and stay on `localhost` ports for a private test)
 - Basic knowledge of:
   - Terminal/command line
@@ -44,6 +45,7 @@ Before starting, make sure you have:
 **Estimated Costs:**
 - VPS: 15-30 USD/month (DigitalOcean, Hetzner, Linode)
 - Domain: 10-15 USD/year (Namecheap, GoDaddy)
+- Storage Box for media: about EUR 20/month (10 TB)
 - SSL: FREE (Let's Encrypt via Caddy)
 - LLM: your own GPU gateway or Ollama hardware (not included in the VPS cost)
 - **Total: ~40-50 USD/month**
@@ -56,7 +58,7 @@ Before starting, make sure you have:
 Internet → Caddy (HTTPS, CrowdSec bouncer)
              → Oathkeeper (auth proxy, backed by Kratos)
                  → Frontend (Next.js) / API (FastAPI)
-                       ├─ Telegram Listener(s) → Redis → Processor workers → PostgreSQL + MinIO
+                       ├─ Telegram Listener(s) → Redis → Processor workers → PostgreSQL + local media buffer → media-sync → media-gateway → Storage Box
                        ├─ Enrichment workers, RSS ingestor, Notifier (ntfy), Analytics
                        └─ Monitoring (Prometheus / Grafana / Loki)
 ```
@@ -233,7 +235,14 @@ DOMAIN=your-domain.com
 NEXT_PUBLIC_API_URL=https://your-domain.com
 NEXT_PUBLIC_BASE_URL=https://your-domain.com
 NEXT_PUBLIC_RSS_URL=https://your-domain.com/rss
-NEXT_PUBLIC_MINIO_URL=...        # public media base URL; see Caddy / Media Serving in the Operator Guide
+NEXT_PUBLIC_MINIO_URL=...        # legacy build arg (MinIO is retired 2026-12-10); media is served at /media/* through Caddy
+
+# === Media storage (compose fails without these four) ===
+HETZNER_HOST=<box-user>.your-storagebox.de
+HETZNER_USER=<box-user>
+HETZNER_SSH_KEY=/path/to/box_ssh_key        # private key on the host
+MEDIA_GATEWAY_RC_PASS=...                   # long random password
+MEDIA_SYNC_MODE=gateway
 ENVIRONMENT=production
 DEBUG=false
 
@@ -310,7 +319,8 @@ docker compose ps
 NAME                      STATUS
 osint-postgres            Up (healthy)
 osint-redis               Up (healthy)
-osint-minio               Up (healthy)
+osint-minio               Up (healthy)      # legacy, retired 2026-12-10
+osint-media-gateway       Up (healthy)
 osint-listener            Up (healthy)
 osint-processor-worker-1  Up (healthy)
 osint-api                 Up (healthy)
@@ -516,7 +526,7 @@ crontab -e
 0 2 * * * cd /opt/osint && ./scripts/backup.sh --no-ollama >> /var/log/osint_backup.log 2>&1
 ```
 
-Media in MinIO is not part of the default dump; see [Backup & Restore](../operator-guide/backup-restore.md) and [Hetzner Storage](../operator-guide/hetzner-storage.md) for the media strategy and restore procedure.
+Media is not part of the dumps: it is on the Storage Box. On the VM, install the host timers for the nightly encrypted backup and the every-minute stack check ([Host Operations](../operator-guide/host-operations.md), `infrastructure/host/README.md` in the platform repository). For the media strategy see [Backup & Restore](../operator-guide/backup-restore.md) and [Hetzner Storage](../operator-guide/hetzner-storage.md) for the media strategy and restore procedure.
 
 ---
 
@@ -665,7 +675,7 @@ Now that you have a production deployment:
 - **Reduce processor workers:** set `PROCESSOR_WORKER_REPLICAS=1` for low traffic
 - **Pick a lighter enrichment profile:** `enrichment-lite` (CPU only) instead of `enrichment-standard`
 - **Selective archiving:** use `Monitor-*` folders to archive only medium and high importance messages
-- **Cheaper media storage:** see [Hetzner Storage](../operator-guide/hetzner-storage.md) and [Multi-Storage](../operator-guide/multi-storage-setup.md)
+- **Cheaper media storage:** see [Hetzner Storage](../operator-guide/hetzner-storage.md) and [Media Gateway, Retention & Lost Media](../operator-guide/media-operations.md)
 
 ---
 

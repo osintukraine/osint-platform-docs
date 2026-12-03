@@ -436,108 +436,57 @@ gpg --decrypt backups/<timestamp>.tar.gpg | tar -C backups -x
 
 `restore.sh` overwrites existing data. Schedule `backup.sh` with cron (see [Backup & Restore](../operator-guide/backup-restore.md)).
 
-## Media Storage Security (MinIO/S3)
+## Media Storage Security
 
-### Overview
+### How media is served
 
-The platform stores archived media files (photos, videos, documents) in MinIO, an S3-compatible object storage. Proper security configuration prevents unauthorized access to sensitive media.
+Archived media is not served by an object store with signed URLs. Browsers request `/media/*` from Caddy, which serves
+it from the local buffer or from `media-gateway`, a container that reads the Hetzner Storage Box over SFTP
+([Caddy](../operator-guide/caddy.md#media-serving-hybrid-architecture)).
 
-### Pre-Signed URL Security
+- **Content-addressed keys**: file names are SHA-256 hashes (`media/ab/cd/<sha256>.ext`): unguessable but not secret.
+  Anyone with a link can fetch the file; `/media/*` is public.
+- **Hotlink check**: `Caddyfile.production` refuses (403) requests whose `Referer` is another site. Requests with no
+  Referer pass (RSS readers, direct links). There is no media rate limiting in Caddy; CrowdSec and the API's own limits
+  apply to the fallback route.
+- **Read-only gateway, no published port**: `media-gateway` serves HTTP read-only and publishes no port; only Caddy
+  (HTTP) and media-sync (remote-control API) reach it on the backend network.
+- **Browser caching**: media is sent `immutable` for a year, so a file removed from the platform can stay in browser or
+  Cloudflare caches.
 
-Pre-signed URLs provide time-limited access to media files. They are **off by default** (`USE_PRESIGNED_URLS=false`); without them media URLs are plain public URLs (`MINIO_PUBLIC_URL`).
+### Secrets for media storage
 
-**Benefits:**
+| Secret | Where | Notes |
+|---|---|---|
+| `MEDIA_GATEWAY_RC_PASS` | `.env` | Protects the gateway's rc API, which can write and delete on the box. Long and random; same value for gateway and media-sync |
+| Storage Box SSH key (`HETZNER_SSH_KEY`) | Host file, mounted read-only into the gateway | Dedicated key, file mode 600, never committed |
+| `known_hosts` of the deploy user | Host file, mounted read-only | The gateway verifies the box's host key against it |
+| `HETZNER_HOST`, `HETZNER_USER` | `.env` | Do not publish them in docs, tickets or commits |
 
-- **Time-limited**: URLs expire after configured period (default 4 hours)
-- **Cryptographically signed**: Cannot be tampered with or guessed
-- **No public bucket**: MinIO doesn't need to be publicly accessible
-- **Audit trail**: Can track who requested access
+Rotate the SSH key by adding the new public key to the box, switching `HETZNER_SSH_KEY`, recreating `media-gateway`,
+checking [`stack-check.sh`](../operator-guide/host-operations.md#stack-check), then removing the old key from the box.
 
-**Configuration:**
+### Legacy: MinIO and pre-signed URLs (retired 2026-12-10)
 
-Add to your `.env` file:
+!!! note "Legacy"
+    MinIO is retired on 2026-12-10. Until then the `minio` service and its `MINIO_*` variables remain, and the API's
+    `USE_PRESIGNED_URLS` option (off by default) only affects direct MinIO URLs, not `/media/*`.
 
-```bash
-# Enable pre-signed URLs (RECOMMENDED for production)
-USE_PRESIGNED_URLS=true
-
-# URL expiry in hours (1-24, default 4)
-PRESIGNED_URL_EXPIRY_HOURS=4
-
-# Public URL base (browser-accessible, through Caddy proxy)
-MINIO_PUBLIC_URL=https://yourdomain.com
-```
-
-**How It Works:**
-
-1. Client requests media via API endpoint
-2. API generates pre-signed URL with expiry signature
-3. Client downloads directly from MinIO with signed URL
-4. URL expires after configured period
-
-**Example Pre-Signed URL:**
-
-```
-https://yourdomain.com/osint-media/media/ab/cd/abcd1234.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=...&X-Amz-Date=20250127T120000Z&X-Amz-Expires=14400&X-Amz-SignedHeaders=host&X-Amz-Signature=...
-```
-
-### MinIO Network Isolation
-
-**CRITICAL**: MinIO should never be directly exposed to the internet.
-
-**Architecture:**
-
-```
-Internet → Caddy (443) → /media/* → MinIO (internal:9000)
-                        ↓
-                    Rate limiting
-                    Pre-signed validation
-```
-
-**Compose:** the base file publishes MinIO on `127.0.0.1:9000` and `127.0.0.1:9001` only (see Port Exposure); remove the mapping with an override if you do not need host access; Caddy and the services reach it as `minio:9000` on the `backend` network. Media is served to browsers by Caddy (local buffer / storage routes with an API redirect fallback); see [Caddy](../operator-guide/caddy.md).
-
-### Bucket Access Control
-
-!!! warning "The media bucket is anonymously readable by default"
-    `minio-init` runs `mc anonymous set download` on the bucket (`MINIO_BUCKET_NAME`, default `osint-media`). Anyone who can reach MinIO and knows or guesses an object key can download it. Keys are content hashes (`media/ab/cd/<sha256>.ext`), so they are unguessable but not secret. Pre-signed URLs only add expiry if you also make the bucket private.
-
-To make the bucket private (then `USE_PRESIGNED_URLS=true` is required for direct access), change the `minio-init` command in your override file to `mc anonymous set none`, apply it once, and verify media still loads in the UI. Test on a staging copy first, because Caddy's media routes may rely on anonymous reads.
-
-Never expose the MinIO console (9001) publicly; the root credentials (`MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`) grant full control.
-
-### MinIO Credentials
-
-**Strong credentials:** generate with `openssl rand -hex 16` / `openssl rand -base64 48` and store in `.env` (`MINIO_ROOT_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`).
-
-**Credential rotation:** the services use `MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY`; MinIO itself uses `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`. Create the new user via the MinIO console or `mc admin user add` from a temporary `mc` container, update `.env`, run `docker compose up -d` (recreate, not restart) and then remove the old user.
-
-### RSS Feed Media URLs
-
-**Note**: RSS feeds require stable URLs that don't expire. For RSS feeds:
-
-- Pre-signed URLs are **not used** (RSS readers may cache feed URLs)
-- Media is accessed through the Caddy proxy
-- Rate limiting provides anti-leeching protection
-
-**RSS Media Configuration:**
-
-```bash
-# RSS uses the public URL directly (through Caddy)
-MINIO_PUBLIC_URL=https://yourdomain.com
-
-# Pre-signed URLs only affect API responses, not RSS
-USE_PRESIGNED_URLS=true
-```
+- Never expose MinIO (9000) or its console (9001) publicly; the base compose file publishes them on `127.0.0.1` only.
+- `minio-init` makes the bucket anonymously readable (`mc anonymous set download`). Keys are content hashes, so they are
+  unguessable but not secret.
+- Use strong `MINIO_ROOT_PASSWORD`, `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` (`openssl rand -hex 16` /
+  `openssl rand -base64 48`) while the service exists.
+- Old `/minio-storage/osint-media/media/*` links are redirected by Caddy (301) to `/media/*`.
 
 ### Security Checklist for Media Storage
 
-- [ ] **MinIO not exposed to internet** - Internal Docker network only
-- [ ] **Pre-signed URLs enabled** - `USE_PRESIGNED_URLS=true`
-- [ ] **Bucket policy reviewed** - default is anonymous download (see above)
-- [ ] **Strong credentials** - Random 32+ character secrets
-- [ ] **Caddy proxy configured** - Rate limiting enabled
-- [ ] **HTTPS only** - All media accessed via HTTPS
-- [ ] **Credential rotation** - Rotate quarterly
+- [ ] **`media-gateway` has no published port** and `MEDIA_GATEWAY_RC_PASS` is a long random value
+- [ ] **Storage Box SSH key** is dedicated, mode 600, and not in the repository
+- [ ] **MinIO not exposed to the internet** (until retired)
+- [ ] **HTTPS only**: all media accessed via HTTPS through Caddy
+- [ ] **Hotlink check** present in the Caddyfile you mount
+- [ ] **Backups** of the box credentials: kept in the encrypted nightly backup ([Host Operations](../operator-guide/host-operations.md#backups))
 
 ## Monitoring and Auditing
 

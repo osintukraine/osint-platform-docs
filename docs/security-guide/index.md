@@ -77,7 +77,7 @@ Production security best practices and deployment checklist.
 - Secrets management
 - Backup encryption
 - Security monitoring
-- Media storage security (MinIO pre-signed URLs)
+- Media storage security (Caddy `/media/*`, media-gateway, Storage Box credentials)
 
 ### [Security Changelog](security-changelog.md)
 Track security improvements and vulnerability fixes.
@@ -198,7 +198,7 @@ The OSINT Intelligence Platform is designed to protect against:
 ### Data Security
 
 - **PostgreSQL** - Network-isolated on the backend Docker network (password auth)
-- **MinIO** - Object storage with optional pre-signed URLs for media
+- **Media storage** - Hetzner Storage Box behind a read-only media-gateway (no published port), served through Caddy `/media/*` with a hotlink check; MinIO is legacy until 2026-12-10
 - **Redis** - Password-protected (`REDIS_PASSWORD`)
 - **Backups** - `scripts/backup.sh` writes unencrypted dumps; encrypt them yourself before off-site copies
 

@@ -38,7 +38,7 @@ are a different mechanism: [Telegram Disaster Recovery](telegram-disaster-recove
 - [What Needs Backup](#what-needs-backup)
 - [Backup Strategies](#backup-strategies)
 - [PostgreSQL Database Backup](#postgresql-database-backup)
-- [MinIO Media Backup](#minio-media-backup)
+- [MinIO Media Backup](#minio-media-backup-legacy)
 - [Telegram Session Backup](#telegram-session-backup)
 - [Configuration Backup](#configuration-backup)
 - [Redis Backup](#redis-backup)
