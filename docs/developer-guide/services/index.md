@@ -11,7 +11,7 @@ The OSINT Intelligence Platform consists of **20+ application containers** (one 
 - **Core Pipeline**: Listener → Processor → Enrichment
 - **Data Access**: API → Frontend
 - **Supporting**: RSS Ingestor, OpenSanctions, Notifier
-- **Infrastructure**: PostgreSQL, Redis, MinIO, LLM gateway or Ollama
+- **Infrastructure**: PostgreSQL, Redis, media-gateway + Storage Box (MinIO is legacy), LLM gateway or Ollama
 - **Background workers**: media-worker, [media-sync](media-sync.md), backlog-worker
 
 ```mermaid
@@ -25,7 +25,7 @@ graph LR
         L --> R[Redis Streams]
         R --> P[Processor]
         P --> DB[(PostgreSQL)]
-        P --> S3[MinIO]
+        P --> S3[local buffer]
     end
 
     subgraph "Enrichment"
@@ -69,7 +69,7 @@ graph LR
 | Aspect | Details |
 |--------|---------|
 | **Function** | Pipeline: embedding spam filter → LLM classification → routing → entities → media → DB |
-| **Tech** | Redis consumer, LLM gateway or Ollama, embedding spam filter, MinIO, PostgreSQL |
+| **Tech** | Redis consumer, LLM gateway or Ollama, embedding spam filter, local media buffer, PostgreSQL |
 | **Target** | <1s per message latency |
 | **Files** | `message_processor.py` (~2,000 lines), `llm_classifier.py` (~1,750 lines) |
 
@@ -197,7 +197,7 @@ Batch translation of historical messages.
 
 ### [Media Sync Service](media-sync.md)
 
-Copies media from the local buffer to the Hetzner mount (or MinIO in legacy mode) and marks it synced.
+Copies media from the local buffer to the Hetzner Storage Box through media-gateway (rollback: the sshfs mount until 2026-12-10; legacy: MinIO) and marks it synced.
 
 [:octicons-arrow-right-24: Full Documentation](media-sync.md)
 
@@ -224,12 +224,12 @@ Message queue and caching layer.
 - **Streams**: `enrich:*` for Enrichment worker pools
 - **Consumer groups**: Reliable delivery with acknowledgment
 
-### MinIO
+### MinIO (legacy)
 
-S3-compatible object storage for archived media.
+Retired on 2026-12-10. Archived media is on the Storage Box behind media-gateway ([Media Storage](../media-storage.md)); MinIO only keeps a small Feb-2026 remainder.
 
 - **Bucket**: `osint-media`
-- **Paths**: Content-addressed `media/{hash[:2]}/{hash[2:4]}/{hash}.{ext}`
+- **Paths** (the same key layout is used on the box): Content-addressed `media/{hash[:2]}/{hash[2:4]}/{hash}.{ext}`
 - **Deduplication**: SHA-256 prevents storing duplicates
 
 ### LLM
@@ -249,7 +249,7 @@ Production uses an OpenAI-compatible gateway on a GPU host (`LLM_PROVIDER=openai
 ```
 Telegram → Listener → Redis Streams → Processor → PostgreSQL → Enrichment → PostgreSQL
                                           ↓
-                          local buffer → media-sync → Hetzner mount / MinIO
+                          local buffer → media-sync → media-gateway → Storage Box
 ```
 
 ### Communication Patterns

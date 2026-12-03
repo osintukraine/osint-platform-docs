@@ -72,6 +72,25 @@ Details and examples: [LLM Gateway and Providers](../operator-guide/external-llm
 | `EMBEDDING_SPAM_MODEL` | Path under `/models`, see [Embedding Models](../operator-guide/model-provisioning.md) |
 | `EMBEDDING_SPAM_THRESHOLD`, `EMBEDDING_OFF_TOPIC_THRESHOLD` | Spam and off-topic similarity (0.75 and 0.70) |
 
+## Media storage
+
+Reference: `.env.example` section "HETZNER STORAGE BOX" and [Hetzner Storage](../operator-guide/hetzner-storage.md).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MEDIA_SYNC_MODE` | `gateway` | `gateway` (media-gateway over SFTP); `filesystem` is the rollback through the sshfs mount until 2026-12-10; `minio` is legacy |
+| `MEDIA_BUFFER_PATH` | `./data/media-buffer` | Local buffer on the host (compose default; `.env.example` shows another path) |
+| `HETZNER_HOST`, `HETZNER_USER` | required | Storage Box host and user; compose fails without them |
+| `HETZNER_PORT` | `23` | SFTP port |
+| `HETZNER_SSH_KEY` | required | Private key path on the host |
+| `MEDIA_GATEWAY_RC_PASS` | required | Password of the gateway's rc API |
+| `MEDIA_GATEWAY_ROOT` | `osint-platform/osint-media` | Media folder on the box |
+| `MEDIA_GATEWAY_CACHE_SIZE` | `50G` | VFS cache size |
+| `MEDIA_SYNC_ALLOW_LOCAL_BOX` | `false` | Allow the box path to be on the buffer's filesystem (tests only) |
+| `MEDIA_RETENTION_MODE`, `MEDIA_RETENTION_MAX_AGE_DAYS`, `MEDIA_RETENTION_MIN_AGE_DAYS`, `MEDIA_STORAGE_BUDGET_GB`, `MEDIA_RETENTION_MAX_FILES_PER_RUN`, `MEDIA_RETENTION_REQUIRE_TELEGRAM_CHECK`, `MEDIA_RETENTION_HOUR_UTC` | see `.env.example` | Env seeds of the retention admin settings; the admin settings win. See [Media retention](../operator-guide/media-operations.md#media-retention) |
+| `MINIO_*` | | Legacy, required by compose until MinIO is retired on 2026-12-10 |
+| `HETZNER_MOUNT_PATH` | empty | Legacy sshfs mount path (and the data dir of the legacy `minio` service) |
+
 ## Variables that admin settings override
 
 Some variables are only the fallback for an admin setting stored in the database (for example `EMBEDDING_SPAM_THRESHOLD` and `LLM_ENABLED`). The authoritative list, with each setting's `.env` variable, default and whether it applies live, is [`runtime_keys.py`](https://github.com/osintukraine/osint-intelligence-platform/blob/master/shared/python/config/runtime_keys.py). The admin page **Admin, Config, Platform Settings** shows the effective value per service.

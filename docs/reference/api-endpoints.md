@@ -1613,7 +1613,7 @@ Route a media request to the appropriate storage location.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/media/internal/media-redirect/{file_hash}` | Internal | Route media to storage box |
+| GET | `/media/internal/media-redirect/{file_hash}` | Internal | Last-resort route for `/media/*` (Caddy calls it when the buffer and the gateway miss): 404 for a deleted or unknown row, else a 307 to the legacy MinIO route |
 
 **Path Parameters**:
 

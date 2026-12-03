@@ -4,9 +4,9 @@
 
 ## Overview
 
-The Media Sync Service handles the asynchronous transfer of media files from the local SSD buffer to remote storage. By default (`SYNC_MODE=filesystem`) it copies files straight onto the Hetzner SSHFS mount; the legacy `minio` mode uploads to MinIO instead. This decouples fast local writes from slow network transfers, allowing the processor to return immediately after saving media locally.
+The Media Sync Service handles the asynchronous transfer of media files from the local SSD buffer to remote storage. In production (`SYNC_MODE=gateway`, the compose default via `MEDIA_SYNC_MODE`) it writes files to the Hetzner Storage Box through `media-gateway` (rclone over SFTP). `filesystem` (copy onto the sshfs host mount) is the rollback until 2026-12-10, and `minio` is legacy. The code's own default for `SYNC_MODE` is `filesystem`. This decouples fast local writes from slow network transfers, allowing the processor to return immediately after saving media locally.
 
-**Pipeline Position**: `Processor / media-worker → Local Buffer → Media Sync → Hetzner SSHFS mount` (or MinIO in legacy mode)
+**Pipeline Position**: `Processor / media-worker → Local Buffer → Media Sync → media-gateway → Storage Box` (sshfs mount in `filesystem` rollback mode, MinIO in legacy mode)
 
 !!! note "Media lane"
     With the `media_lane_enabled` admin setting on, the `media-worker` service (not the processor) downloads media into the buffer in the background (one `media-worker` per Telegram account in multi mode: `media-worker-russia`, `media-worker-ukraine`). See [Media Lanes](../../operator-guide/media-lanes.md).
@@ -14,7 +14,8 @@ The Media Sync Service handles the asynchronous transfer of media files from the
 **Key Technologies**:
 
 - **Redis**: Job queue with BRPOP (blocking pop)
-- **Filesystem copy** (`shutil.copy2` on the Hetzner SSHFS mount): default sync mode
+- **media-gateway rc API** (`operations/copyfile`, `stat`, `deletefile`, `vfs/forget`): default sync mode (`src/box.py`, `src/gateway.py`)
+- **Filesystem copy** (`shutil.copy2` on the sshfs mount): `filesystem` rollback mode, until 2026-12-10
 - **MinIO**: S3-compatible client, legacy `minio` mode only (`MinioClientPool`)
 - **asyncio**: High-performance async I/O
 - **SQLAlchemy**: Database updates for sync status
@@ -22,7 +23,7 @@ The Media Sync Service handles the asynchronous transfer of media files from the
 **Core Responsibilities**:
 
 1. Monitor Redis queue for pending sync jobs
-2. Copy files from the local buffer to the Hetzner mount (or upload to MinIO in legacy mode)
+2. Copy files from the local buffer to the Storage Box through the gateway (rollback: the sshfs mount; legacy: MinIO)
 3. Verify integrity (size comparison)
 4. Update `media_files.synced_at` (and clear `local_path`) plus `storage_boxes` usage
 5. Delete local files after successful sync
@@ -47,7 +48,7 @@ graph TB
     subgraph "External Services"
         REDIS[(Redis Queue)]
         PG[(PostgreSQL)]
-        HETZNER[Hetzner SSHFS mount]
+        HETZNER[media-gateway to Storage Box]
         MINIO[MinIO - legacy mode]
     end
 
@@ -70,7 +71,11 @@ graph TB
 | `src/worker.py` | Main worker implementation, queue processing |
 | `src/poster.py` | Video poster frames (`{sha256}.poster.jpg`): copied to the box right after the video |
 | `src/retention.py` | Daily media retention loop (age rotation and storage budget) |
-| `src/repair.py` | Operator repair CLI (`requeue-failed`, `buffer-reconcile`) |
+| `src/box.py` | `Box` protocol, `FsBox`, `GatewayBox`, `RcError`, `make_box` / `as_box` |
+| `src/gateway.py` | `rc_call` and `forget` (`vfs/forget`) against the media-gateway rc API |
+| `src/repair.py` | Operator repair CLI (five commands, see below) |
+| `src/lost_media.py` | `mark-lost`: rows absent from the box and the buffer become `expired` |
+| `src/minio_recovery.py` | `minio-export` and `unwrap-minio-dirs` |
 | `Dockerfile` | Container build definition |
 | `requirements.txt` | Python dependencies |
 
@@ -82,7 +87,7 @@ sequenceDiagram
     participant BUFFER as Local Buffer
     participant REDIS as Redis Queue
     participant WORKER as Media Sync Worker
-    participant DEST as Hetzner mount (or MinIO)
+    participant DEST as media-gateway (rollback: sshfs mount; legacy: MinIO)
     participant DB as PostgreSQL
 
     PROC->>BUFFER: 1. Write media file
@@ -107,8 +112,13 @@ sequenceDiagram
 |----------|-------------|---------|----------|
 | `REDIS_URL` | Redis connection string | `redis://localhost:6379/0` | Yes |
 | `DATABASE_URL` | PostgreSQL connection (asyncpg) | dev URL in code | Yes |
-| `SYNC_MODE` | `filesystem` (copy to Hetzner mount) or `minio` (legacy). Compose sets it from `MEDIA_SYNC_MODE` | `filesystem` | No |
-| `HETZNER_MEDIA_PATH` | Destination mount (filesystem mode); the worker refuses to start if it is missing | `/mnt/hetzner-media/osint-media` | filesystem mode |
+| `SYNC_MODE` | `gateway`, `filesystem` (rollback) or `minio` (legacy). Compose sets it from `MEDIA_SYNC_MODE`, default `gateway`; the code's own default is `filesystem` | `filesystem` in code, `gateway` in compose | No |
+| `MEDIA_GATEWAY_RC_URL` | media-gateway rc API | `http://media-gateway:5572` (compose) | gateway mode |
+| `MEDIA_GATEWAY_RC_PASS` | rc API password (compose requires it in `.env`) | none | gateway mode |
+| `MEDIA_GATEWAY_BOX_FS` | rclone path of the media folder on the box (compose: `box:${MEDIA_GATEWAY_ROOT}`) | `box:osint-platform/osint-media` | gateway mode |
+| `HETZNER_MEDIA_PATH` | Destination mount, `filesystem` rollback mode only; the worker refuses to start if it is missing | `/mnt/hetzner-media/osint-media` | filesystem mode |
+| `MEDIA_SYNC_METRICS_PORT` | Prometheus metrics port (backend network, not published) | `8006` (compose) | No |
+| `MEDIA_RETENTION_*`, `MEDIA_STORAGE_BUDGET_GB` | Env seeds of the retention settings (`MODE`, `MAX_AGE_DAYS`, `MIN_AGE_DAYS`, `MAX_FILES_PER_RUN`, `REQUIRE_TELEGRAM_CHECK`, `HOUR_UTC`); the admin settings win | empty | No |
 | `WORKER_ID` | Worker identifier in logs | `sync-worker-<pid>` (compose: `media-sync-1`) | No |
 | `MEDIA_SYNC_ALLOW_LOCAL_BOX` | Allow the box path to sit on the same filesystem as the buffer. Off by default: the worker compares device ids and refuses to copy into a bare directory left behind by an unmounted box. Enable only when the "box" is deliberately a local disk | `false` | No |
 | `MEDIA_RETENTION_REPORT_DIR` | Where retention writes its CSV report | `/var/cache/osint-media-buffer/media-retention` | No |
@@ -117,41 +127,14 @@ sequenceDiagram
 | `MINIO_BUCKET` | Target bucket (compose: `MINIO_BUCKET_NAME`) | `osint-media` | minio mode |
 | `MINIO_SECURE` | Use HTTPS | `false` | minio mode |
 
-!!! note "No Prometheus metrics"
-    The worker exposes no metrics endpoint. It logs counters (files synced, failed, bytes) on shutdown; monitor via the Redis queue lengths and `media_files.synced_at` queries in [Monitoring](#monitoring).
-
-### Queue Configuration
-
-Built-in constants in `worker.py`:
-
-```python
-MEDIA_SYNC_QUEUE = "media:sync:pending"        # Main job queue
-MEDIA_SYNC_FAILED_QUEUE = "media:sync:failed"  # Failed jobs queue
-MAX_RETRIES = 3                                # Retry attempts
-RETRY_DELAY_SECONDS = 5                        # Base delay
-```
-
-### Volume Mounts
-
-```yaml
-# docker-compose.yml
-services:
-  media-sync:
-    volumes:
-      - ${MEDIA_BUFFER_PATH:-./data/media-buffer}:/var/cache/osint-media-buffer
-      - /mnt/hetznerstorage/osint-platform:/mnt/hetzner-media   # SSHFS destination
-```
-
-!!! danger "Critical: Same Buffer Path as Processor"
-    The media-sync service MUST mount the same buffer path as the processor service.
-
-## Poster Frames
-
-For every new video the archiver writes a poster frame next to the buffer file, `{sha256}.poster.jpg` (see [Processor](processor.md)). It has no `media_files` row and no sync job of its own: `src/poster.py` (`carry_poster`) copies it to the storage box right after its video and drops the buffer copy. A poster failure is logged, never raised, because the video is already safe. Retention removes the poster together with its video.
+!!! note "Metrics"
+    The worker serves Prometheus metrics on `MEDIA_SYNC_METRICS_PORT` (job `media-sync`): `media_sync_jobs_total{outcome}`,
+    `media_sync_last_success_timestamp_seconds` and `media_gateway_forget_total{outcome}`. Queue lengths and
+    `media_files.synced_at` queries are in [Monitoring](#monitoring).
 
 ## Media Retention
 
-In `filesystem` mode the worker starts a retention loop (`src/retention.py`) that runs one pass a day at `media_retention_hour_utc` (UTC, default 3). Settings are admin runtime keys, re-read on every pass:
+In both box modes (`gateway` and `filesystem`; the code's `BOX_MODES`) the worker starts a retention loop (`src/retention.py`) that runs one pass a day at `media_retention_hour_utc` (UTC, default 3). Settings are admin runtime keys, re-read on every pass:
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -163,23 +146,37 @@ In `filesystem` mode the worker starts a retention loop (`src/retention.py`) tha
 
 Protected files are kept (private channels, posts in events or validated clusters, high importance, human-reviewed, bookmarked or commented, posts gone from Telegram, channels no account follows). Unless `media_retention_require_telegram_check` is off, a file is only removed after the Telegram worker of the owning account confirmed the post still carries its media.
 
-Each pass is a row in `media_retention_runs` plus a CSV of the removable files in `MEDIA_RETENTION_REPORT_DIR`. A removal moves the links to `message_media_expired`, marks the post's media `expired` (the frontend then shows the Telegram embed), sets `media_files.deleted_at` and unlinks the file (and its poster) from the box. Run `python -m src.retention --now` for an immediate report-only pass (nothing is deleted; it does nothing while the mode is `off`). Read a `dry_run` report before switching to `delete`.
+Each pass is a row in `media_retention_runs` plus a CSV of the removable files in `MEDIA_RETENTION_REPORT_DIR`. A removal moves the links to `message_media_expired`, marks the post's media `expired` (the frontend then shows the Telegram embed), sets `media_files.deleted_at` and unlinks the file (and its poster) from the box. Run `python -m src.retention --now` for an immediate report-only pass (nothing is deleted; it does nothing while the mode is `off`). Read a `dry_run` report before switching to `delete`. Production runs in `dry_run`. Deleting also drops the gateway's cached listing of the folder (`vfs/forget`).
 
 ## Repair CLI
 
-Run inside the `media-sync` container (the only one with the buffer and the box mounted). Without `--apply` both commands only report:
+Run inside the `media-sync` container. Without `--apply` every command only reports:
 
 ```bash
-# Jobs parked in media:sync:failed go back to media:sync:pending
-docker compose exec media-sync python -m src.repair requeue-failed [--apply]
-
-# Buffer files that never left the buffer: mark synced if already on the box, otherwise queue a sync job
-docker compose exec media-sync python -m src.repair buffer-reconcile [--min-age-hours 24] [--apply]
+docker compose exec -T media-sync python -m src.repair requeue-failed [--apply]
+docker compose exec -T media-sync python -m src.repair buffer-reconcile [--min-age-hours 24] [--apply]
+docker compose exec -T media-sync python -m src.repair minio-export [--apply --expect N]
+docker compose exec -T media-sync python -m src.repair unwrap-minio-dirs --keys FILE [--apply --expect N]
+docker compose exec -T media-sync python -m src.repair mark-lost --keys FILE [--apply --expect N]
 ```
 
-Run `requeue-failed` first and let `media:sync:pending` drain before `buffer-reconcile`.
+| Command | Does |
+|---|---|
+| `requeue-failed` | Jobs parked in `media:sync:failed` go back to `media:sync:pending` |
+| `buffer-reconcile` | Buffer files that never left: on the box, mark synced and remove the buffer copy; else queue a job |
+| `minio-export` | MinIO objects missing from the box go to the buffer (sha256 = the row's) and are synced |
+| `unwrap-minio-dirs` | A box key that is a MinIO directory becomes the plain file inside it (verified copy before purge) |
+| `mark-lost` | Rows whose file is on neither the box nor the buffer become `expired` like retention |
 
-## Multi-Box Storage Support
+Guards: dry run first; `--expect N` makes an apply stop if the count differs from the dry run; bulk applies are run by
+the owner. Run `requeue-failed` first and let `media:sync:pending` drain before `buffer-reconcile`.
+Operator view: [Media Repair](../../operator-guide/media-repair.md).
+
+## Multi-Box Storage Support (legacy, unused)
+
+!!! note "Legacy"
+    Production has one box. The multi-box code below stays in the repository but is unused; `MinioClientPool` is only
+    relevant to the legacy `minio` mode.
 
 Every job must carry a `storage_box_id` (jobs without one are sent straight to the failed queue). In legacy `minio` mode the worker routes uploads per box using `MinioClientPool`:
 
@@ -350,17 +347,18 @@ python -m src.worker
 **Symptom**: `media:sync:pending` length increasing
 
 **Causes**:
-- Slow SSHFS link to Hetzner
-- Sync workers down/crashed (check the Hetzner mount exists: the worker exits at start if not)
-- MinIO overloaded (minio mode only)
+- media-gateway down or slow (alert `MediaGatewayDown`), wrong `MEDIA_GATEWAY_RC_PASS`, or the box unreachable
+- Sync worker down or crashed
+- `filesystem` rollback mode only: the sshfs mount is missing (the worker exits at start)
 
 **Solutions**:
 ```bash
 # Scale workers
 docker-compose up -d --scale media-sync=5
 
-# Check the mount is alive (filesystem mode)
-docker-compose exec media-sync ls /mnt/hetzner-media/osint-media | head
+# Gateway healthy?
+docker compose ps media-gateway
+docker compose logs --tail 50 media-sync
 ```
 
 ### Files Not Syncing
@@ -412,8 +410,8 @@ docker-compose exec redis redis-cli LMOVE media:sync:failed media:sync:pending R
 
 ## Related Documentation
 
-- [Media Storage Architecture](../media-storage.md) - Complete storage design (includes multi-box)
-- [Multi-Storage Setup](../../operator-guide/multi-storage-setup.md) - Adding multiple storage boxes
+- [Media Storage Architecture](../media-storage.md) - Complete storage design (gateway, retention, lost media; multi-box is legacy)
+- [Media Gateway, Retention & Lost Media](../../operator-guide/media-operations.md) - Operator runbook
 - [Processor Service](processor.md) - Upstream service that queues sync jobs
 - [API Service](api.md) - Media delivery and routing
-- [Hetzner Storage](../../operator-guide/hetzner-storage.md) - Single-box storage configuration
+- [Hetzner Storage](../../operator-guide/hetzner-storage.md) - Storage Box configuration

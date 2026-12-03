@@ -12,7 +12,7 @@ The `shared/python/` package contains **80+ Python files** of common code used b
 - **Configuration**: Pydantic settings plus admin-editable runtime settings (`config/runtime.py`)
 - **Observability**: Logging, metrics, tracing
 - **AI Utilities**: Ollama client, OpenAI-compatible gateway client, classification council
-- **Storage**: MinIO media archiver, multi-box selection
+- **Storage**: media archiver (writes to the local buffer), legacy multi-box selection and MinIO pool
 - **Translation**: DeepL integration with allowance handling
 - **Telegram**: client factory and session file names (`session_names.py`: `<role>-<account>` names, per-account queue and SQL filters)
 - **Hardware, hashing, utils**: hardware tiers, perceptual hashes, circuit breaker, graceful shutdown
@@ -58,7 +58,7 @@ shared/python/
 ├── services/                # model_selector.py, model_validator.py
 ├── database/                # Database utilities
 ├── notifications/           # NotificationClient
-├── storage/                 # BoxSelector, MinioClientPool
+├── storage/                 # BoxSelector, MinioClientPool (legacy multi-box, unused)
 ├── telegram/                # client_factory.py, session_names.py
 ├── translation/             # service.py, translator.py, deepl_client.py (the one translator), deepl_limits.py
 ├── hardware/                # Hardware detection and tiers

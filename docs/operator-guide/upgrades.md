@@ -8,7 +8,7 @@ Guide to upgrading the OSINT Intelligence Platform safely.
 
 Before any upgrade:
 
-- [ ] **Backup database**: `./scripts/backup.sh` or manual pg_dump
+- [ ] **Backup database**: check the last nightly host backup (`journalctl --user -u backup -n 5`, see [Host Operations](host-operations.md#backups)), or run the manual `./scripts/backup.sh` / pg_dump
 - [ ] **Backup Telegram sessions**: `cp -r telegram_sessions telegram_sessions.backup` (`backup.sh` also archives them)
 - [ ] **Backup .env**: `cp .env .env.backup`
 - [ ] **Note current versions**: `docker compose ps` and `git log -1 --oneline`
@@ -284,7 +284,7 @@ Migration 077 sets `fillfactor=50` on `channels` and drops the `last_message_at`
 
 When updating multiple components:
 
-1. **Infrastructure first** (postgres, redis, minio)
+1. **Infrastructure first** (postgres, redis; minio only until its 2026-12-10 retirement)
 2. **Data services** (listener)
 3. **Processing** (processor, enrichment)
 4. **API** (api)

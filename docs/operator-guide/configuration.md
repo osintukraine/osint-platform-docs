@@ -87,7 +87,7 @@ The platform validates configuration on startup:
 
 - Database connectivity
 - Redis connectivity
-- MinIO bucket existence
+- MinIO bucket existence (legacy until 2026-12-10)
 - Telegram session validity
 - Required secrets present
 - Embedding model files under `/models` (see [Embedding Models](model-provisioning.md))
@@ -108,8 +108,9 @@ Before deploying to production:
 - [ ] Generated `KRATOS_SECRET_CIPHER` (openssl rand -base64 24) - MUST be 32 chars
 - [ ] Configured production SMTP (not MailSlurper)
 - [ ] Set `DEBUG=false` and `ENVIRONMENT=production`
-- [ ] Set `MINIO_SECURE=true` (with HTTPS)
-- [ ] Configured `MINIO_PUBLIC_URL` to production domain
+- [ ] Set `MINIO_SECURE=true` (with HTTPS; MinIO is legacy, retired 2026-12-10)
+- [ ] Configured `MINIO_PUBLIC_URL` to production domain (legacy; media is served at `/media/*` through Caddy)
+- [ ] Set `HETZNER_HOST`, `HETZNER_USER`, `HETZNER_SSH_KEY` and `MEDIA_GATEWAY_RC_PASS` (compose fails without them; see [Hetzner Storage](hetzner-storage.md))
 - [ ] Configured `API_CORS_ORIGINS` to production domains
 - [ ] Verified `.env` is in `.gitignore`
 - [ ] Never shared `.env` file or credentials

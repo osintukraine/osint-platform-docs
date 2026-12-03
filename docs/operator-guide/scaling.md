@@ -278,7 +278,7 @@ Server 1 (Ingestion):
 
 Server 2 (Data):
   - postgres
-  - minio
+  - minio   # legacy, retired 2026-12-10
 
 Server 3 (Enrichment):
   - enrichment workers

@@ -1,8 +1,32 @@
 # Backup & Restore Guide
 
-**OSINT Intelligence Platform - Comprehensive Backup Strategies and Disaster Recovery**
+**OSINT Intelligence Platform - Backups and Disaster Recovery**
 
-Complete procedures for protecting platform data, creating recoverable backups, and disaster recovery planning.
+## Production backups (host `backup.sh`)
+
+Production is protected by `infrastructure/host/backup.sh`, a systemd user timer on the VM. Setup, timers and alerts:
+[Host Operations](host-operations.md#backups).
+
+| Item | Value |
+|---|---|
+| Schedule | Nightly, 03:00 UTC (`backup.timer`) |
+| Contents | `pg_dump` of the database and the Postgres roles, `.env` and credentials, Telegram sessions, CrowdSec keys, Caddy, CrowdSec, Grafana, ntfy and Valkey volumes, `data/entities`, `data/geonames` |
+| Encryption | `age`, to two recipients: the owner's key (private half kept off the VM) and the VM's own key |
+| Destination | `backup/osint-platform/daily/<date>/` on the Storage Box, uploaded with `rsync` over SSH |
+| Verification | The box's `sha256` of every file; a day is published only when every part succeeded |
+| Retention | 7 nightly backups, plus Sunday nights for 5 weeks |
+| Restore test | `restore.sh test`, Sunday 06:00 UTC, into a throwaway Postgres; row counts compared with the `MANIFEST` |
+| Alerts | `DatabaseBackupStale`, `DatabaseBackupFailed`, `BackupRestoreTestStale`, `BackupRestoreTestFailed` |
+| Rebuild on a new machine | `infrastructure/host/RECOVERY.md` in the platform repository (needs the owner's private age key) |
+
+**Media is not part of this backup.** Archived media is stored on the Storage Box (single copy, content-addressed) and
+is only recoverable from Telegram where the post still carries it; see
+[Lost media and self-healing](media-operations.md#lost-media-and-self-healing). Telegram channel-state JSON backups
+are a different mechanism: [Telegram Disaster Recovery](telegram-disaster-recovery.md).
+
+!!! note "The rest of this page"
+    The sections below describe the generic and manual procedure (`scripts/backup.sh`, `scripts/restore.sh`), which
+    still exists as the legacy/manual script. The MinIO parts of it are legacy: MinIO is retired on 2026-12-10.
 
 ---
 
@@ -14,7 +38,7 @@ Complete procedures for protecting platform data, creating recoverable backups, 
 - [What Needs Backup](#what-needs-backup)
 - [Backup Strategies](#backup-strategies)
 - [PostgreSQL Database Backup](#postgresql-database-backup)
-- [MinIO Media Backup](#minio-media-backup)
+- [MinIO Media Backup](#minio-media-backup-legacy)
 - [Telegram Session Backup](#telegram-session-backup)
 - [Configuration Backup](#configuration-backup)
 - [Redis Backup](#redis-backup)
@@ -30,7 +54,7 @@ Complete procedures for protecting platform data, creating recoverable backups, 
 **Critical Data Components:**
 
 1. **PostgreSQL Database**: Messages, entities, channels, users, classifications (CRITICAL)
-2. **MinIO Object Storage**: Media files (photos, videos, documents) (CRITICAL)
+2. **Media files** (photos, videos, documents): on the Storage Box via media-gateway; MinIO is legacy, retired 2026-12-10 (CRITICAL)
 3. **Telegram Sessions**: Authentication credentials for listener accounts (CRITICAL)
 4. **Configuration Files**: .env, docker-compose.yml, rules, prompts (IMPORTANT)
 5. **Redis Queue**: In-flight messages (OPTIONAL - can be replayed from Telegram)
@@ -41,7 +65,7 @@ Complete procedures for protecting platform data, creating recoverable backups, 
 |-----------|-----------|-----------|----------|
 | PostgreSQL (full) | Daily | 30 days | CRITICAL |
 | PostgreSQL (incremental) | Every 6 hours | 7 days | CRITICAL |
-| MinIO media | Weekly (full), Daily (incremental) | 90 days | CRITICAL |
+| Media | Not backed up separately: it lives on the Storage Box (legacy MinIO data: until 2026-12-10) | - | CRITICAL |
 | Telegram sessions | After any auth change | Forever | CRITICAL |
 | Configuration | On every change (git commit) | Forever | IMPORTANT |
 | Redis | Not needed (transient data) | - | OPTIONAL |
@@ -367,12 +391,10 @@ curl http://localhost:3000
     rsync -avz /backup/20251221_143022/media/ /data/minio/
     ```
 
-!!! warning "MinIO and Hetzner Storage Box"
-    **Critical Understanding**: MinIO writes directly to the Hetzner Storage Box via SSHFS mount. They are **the same files**, not separate copies.
-
-    - Deleting from MinIO = deleting from Hetzner
-    - Hetzner snapshots are the **primary media backup method**
-    - Don't rely on rsync for routine media backups (too slow, too large)
+!!! warning "Media and the Storage Box (legacy MinIO note)"
+    Media is no longer written by MinIO: media-sync writes it to the Storage Box through media-gateway over SFTP.
+    The old setup (MinIO writing to the box through an sshfs mount) is retired. The box holds the only copy of the
+    media, so deleting from the box deletes the media. Do not delete files there by hand.
 
 ---
 
@@ -607,12 +629,12 @@ platform_config       -- Runtime settings overridden in the admin UI
 model_configuration   -- Runtime model selection
 storage_boxes         -- Storage box registry (media routing)
 users                 -- Platform users
-media_files           -- Media metadata (references MinIO / storage boxes)
+media_files           -- Media metadata (s3_key = the file's key on the Storage Box)
 ```
 
 **Why critical**: Irreplaceable historical intelligence data. Cannot be re-fetched from Telegram (messages may be deleted, channels may go private).
 
-**2. MinIO Object Storage** (100GB-10TB typical)
+**2. Media storage** (legacy MinIO layout; production media is on the Storage Box, same key layout)
 
 ```bash
 # Bucket: MINIO_BUCKET_NAME (compose default: osint-media)
@@ -816,7 +838,10 @@ docker compose exec -T postgres pg_dump -U osint_user -T messages -T media_files
 
 ---
 
-## MinIO Media Backup
+## MinIO Media Backup (legacy)
+
+!!! warning "Legacy"
+    MinIO is retired on 2026-12-10 and holds only a small Feb-2026 remainder. Production media is on the Storage Box.
 
 ### Strategy: Content-Addressed Storage Advantage
 
@@ -1143,9 +1168,8 @@ docker compose exec -T postgres pg_restore \
 docker compose exec postgres psql -U osint_user -d osint_platform -c "\dt"
 # Should list all tables: messages, channels, message_entities, etc.
 
-# 5. Restore MinIO media files (from Hetzner snapshot)
-# Follow Hetzner Console to restore snapshot, then:
-./scripts/setup-hetzner-storage.sh
+# 5. Media: it is on the Storage Box already; start media-gateway (see Hetzner Storage)
+docker compose up -d media-gateway
 
 # 6. Restore Telegram sessions
 SESSIONS_VOLUME="osint-intelligence-platform_telegram_sessions"

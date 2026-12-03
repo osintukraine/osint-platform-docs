@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- Media
     media_type VARCHAR(20),       -- photo, video, document
     grouped_id BIGINT,            -- Album grouping
-    media_status VARCHAR(20),     -- media lane queue: pending, downloading, archived, failed, unavailable, expired
+    media_status VARCHAR(20),     -- media lane queue: pending, downloading, archived, failed, unavailable, expired, partial
     media_attempts SMALLINT NOT NULL DEFAULT 0,
     album_message_ids BIGINT[],
 

@@ -4,11 +4,17 @@ This runbook covers disaster recovery procedures for Telegram account issues, in
 
 ## Overview
 
+!!! warning "MinIO is retired on 2026-12-10"
+    The JSON backups (`export_channel_state.py`, `dr_restore.py`) and shadow-sync still target the MinIO bucket
+    `osint-backups`. MinIO is retired on 2026-12-10; the new target for DR JSON backups is being decided. Until then
+    these backups exist only in MinIO, which is not in the host's nightly backup (see
+    [Host Operations](host-operations.md#backups)).
+
 The OSINT Intelligence Platform uses a multi-layered disaster recovery system:
 
 1. **Shadow Account Sync** - Real-time mirror of channel subscriptions to standby accounts
 2. **Automatic Failover** - Health monitoring with automatic switch on ban detection
-3. **JSON Backup to MinIO** - Human-readable backups for manual recovery
+3. **JSON Backup to MinIO** (legacy, retired 2026-12-10) - Human-readable backups for manual recovery
 4. **Recovery Scripts** - CLI tools for status, failover, and restore operations
 
 ## Architecture

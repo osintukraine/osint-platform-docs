@@ -67,7 +67,7 @@ Built from years of production experience monitoring conflict zones. Spam patter
 
 ### Privacy-First Design
 
-Self-hosted PostgreSQL, MinIO and LLM (Ollama or your own GPU gateway) - no cloud AI dependencies. Your data never leaves your infrastructure. Perfect for air-gapped deployments or sensitive research.
+Self-hosted PostgreSQL, media storage (local buffer plus a Hetzner Storage Box you own) and LLM (Ollama or your own GPU gateway) - no cloud AI dependencies. Your data never leaves your infrastructure. Perfect for air-gapped deployments or sensitive research.
 
 ## Key Features
 
@@ -146,7 +146,7 @@ Generate dynamic RSS feeds for specific search queries. Distribute high-importan
 ## Architecture Overview
 
 ```
-Telegram → Listener → Redis → Processor → PostgreSQL/MinIO
+Telegram → Listener → Redis → Processor → PostgreSQL/Storage Box
                                   ↓
                              Enrichment
                                   ↓
@@ -157,7 +157,7 @@ Telegram → Listener → Redis → Processor → PostgreSQL/MinIO
 
 The platform is organized into containerized service layers:
 
-- **Core Infrastructure**: PostgreSQL 16 + pgvector, Redis 7, MinIO, Ollama (search embeddings)
+- **Core Infrastructure**: PostgreSQL 16 + pgvector, Redis 7, MinIO (legacy), Ollama (search embeddings)
 - **Application Layer**: Listener, Processor, Enrichment workers, API, Frontend
 - **Monitoring Stack** (optional profile): Prometheus, Grafana, Loki, AlertManager, ntfy, exporters
 - **Authentication** (optional): Ory Kratos, Ory Oathkeeper
@@ -213,7 +213,7 @@ Use the spam filter and content-addressed storage to significantly reduce storag
 - **Python 3.11+**: FastAPI, Telethon, sentence-transformers
 - **PostgreSQL 16**: pgvector extension for semantic search
 - **Redis 7**: Streams for message queuing
-- **MinIO**: S3-compatible object storage
+- **Media storage**: local buffer plus Hetzner Storage Box, served through media-gateway (MinIO is legacy, retired 2026-12-10)
 - **LLM**: self-hosted gateway (vLLM behind LiteLLM) or local Ollama; local Ollama also serves search embeddings
 
 ### Frontend

@@ -18,7 +18,7 @@ The API service is the **primary data access layer** for the OSINT Intelligence 
 - **Social Graph Queries**: Forward chains, reply threads, engagement analytics
 - **Unified Authentication**: API keys (`ak_*`), Ory Kratos sessions, Oathkeeper headers, JWT, or anonymous (one middleware)
 - **Prometheus Metrics**: Request counts, latency histograms at `/metrics`
-- **Export Worker**: Background CSV/JSON data export to MinIO (in-process, polls the DB)
+- **Export Worker**: Background CSV/JSON data export to MinIO (in-process, polls the DB); MinIO is retired on 2026-12-10 and the export target is being changed
 
 ## Architecture
 
@@ -130,10 +130,10 @@ graph LR
 
 ### Architecture Role
 
-The API service sits between the data layer (PostgreSQL + MinIO) and consumers (frontend + external clients):
+The API service sits between the data layer (PostgreSQL + media storage) and consumers (frontend + external clients):
 
 ```
-PostgreSQL (data) + MinIO (media)
+PostgreSQL (data) + Storage Box via media-gateway (media)
           |
           v
     +------------+
@@ -805,7 +805,7 @@ https://api.example.com/rss/search?q=artillery&importance_level=high&format=rss
 - **JSON Feed**: Attachments array with size metadata
 
 **Feed Generator** (`feed_generator.py`):
-- Content-addressed media URLs (MinIO S3 storage)
+- Content-addressed media URLs (`/media/...`, served by Caddy from the buffer or the Storage Box)
 - Fallback to Telegram URLs for legacy media
 - Proper MIME types and file sizes
 - Rich metadata (importance badges, entities, sentiment)
@@ -869,7 +869,7 @@ https://api.example.com/rss/search?q=artillery&importance_level=high&format=rss
 2. Job row is created with status `pending`
 3. The in-process worker polls the DB every 10 seconds and claims it
 4. Generates CSV/JSON file
-5. Uploads to MinIO (bucket `MINIO_BUCKET_NAME`, key prefix `exports/<user>/`)
+5. Uploads to MinIO until 2026-12-10, being changed (bucket `MINIO_BUCKET_NAME`, key prefix `exports/<user>/`)
 6. Updates job status to `completed` with download URL
 
 **Queue**: database-polled (table `export_jobs`, no Redis queue)
@@ -901,7 +901,7 @@ https://api.example.com/rss/search?q=artillery&importance_level=high&format=rss
 | `MINIO_ACCESS_KEY` | MinIO access key | `minioadmin` |
 | `MINIO_SECRET_KEY` | MinIO secret key | `minioadmin` |
 | `MINIO_BUCKET_NAME` | Media bucket name | `osint-media` |
-| `MINIO_PUBLIC_URL` | Public MinIO URL | `http://localhost:9000` |
+| `MINIO_PUBLIC_URL` | Public MinIO URL (legacy) | `http://localhost:9000` |
 | `OLLAMA_HOST` | Ollama API endpoint | `http://ollama:11434` |
 
 ### Settings Module
@@ -1128,7 +1128,7 @@ docker-compose logs api | grep rss
 **Solutions**:
 1. Verify query parameters are URL-encoded
 2. Check feed token if authentication required
-3. Ensure MinIO is accessible for media URLs
+3. Ensure `/media/*` is served (media-gateway up; see [Media Storage](../media-storage.md))
 4. Check Redis cache isn't corrupt (clear with `FLUSHDB`)
 
 ### "Authentication always returns 401"
@@ -1170,7 +1170,7 @@ docker-compose exec postgres psql -U osint_user -d osint_platform -c "SELECT id,
 
 **Solutions**:
 1. Restart API service to restart export worker
-2. Ensure MinIO is running and the media bucket exists
+2. Ensure media-gateway is running (MinIO only matters for admin exports until 2026-12-10)
 3. Check Redis connectivity
 4. Review export job error messages in database
 

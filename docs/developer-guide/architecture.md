@@ -83,7 +83,7 @@ The canonical list of services, profiles and ports is [Docker Services](../refer
 - **backlog-worker** (profile `llm-gateway`) re-classifies pending and spam-flagged messages on the gateway batch lane.
 - **enrichment-*** workers run background tasks (embeddings, routing, geolocation, clustering, validation); **enrichment-fact-check** audits LLM classifications.
 - **api** and **frontend** serve the data; **rss-ingestor**, **opensanctions** and **entity-ingestion** feed correlation and the entity graph.
-- **postgres**, **redis**, **minio** are the stores; the LLM is an external GPU gateway or the local **ollama** (which also serves search embeddings).
+- **postgres**, **redis** and the Storage Box (through **media-gateway**) are the stores; **minio** is legacy, retired 2026-12-10; the LLM is an external GPU gateway or the local **ollama** (which also serves search embeddings).
 - **monitoring** profile: Prometheus, Grafana, Alertmanager, Loki, Promtail, exporters, ntfy.
 
 
@@ -128,7 +128,7 @@ The canonical list of services, profiles and ports is [Docker Services](../refer
 
 ### 2. Content-Addressed Media Storage
 
-**Decision**: Use SHA-256 hashing for all media files with MinIO S3-compatible storage.
+**Decision**: Use SHA-256 hashing for all media files stored on a Hetzner Storage Box (served through media-gateway; MinIO S3 was the original design and is retired 2026-12-10).
 
 **Rationale**:
 - Telegram channels frequently repost same media (propaganda, infographics, maps)
@@ -297,7 +297,7 @@ concrete query is too slow in PostgreSQL. Until then, improve coverage of the ex
 | **Database** | PostgreSQL 16 | Primary data store | JSONB, full-text search, pgvector extension |
 | **Vector Store** | pgvector | Semantic similarity search | Native PostgreSQL integration, no separate service |
 | **Message Queue** | Redis 7 Streams | Event streaming, task queues | Persistent ordered queues, consumer groups |
-| **Object Storage** | MinIO | Media file storage | S3-compatible, self-hosted, no cloud dependency |
+| **Media Storage** | Hetzner Storage Box + media-gateway (rclone, SFTP) | Media file storage | Owned box, content-addressed files, no sshfs in the media path (MinIO retired 2026-12-10) |
 | **ORM** | SQLAlchemy 2.0 | Database access | Async support, mature ecosystem |
 | **Telegram Client** | Telethon | Telegram API client | Stable, well-documented, async |
 | **Python** | 3.11+ | Application runtime | Modern async/await, type hints |
@@ -369,7 +369,7 @@ osint-intelligence-platform/
 │   ├── observability/          # Logging + metrics
 │   ├── telegram/               # Client factory, session names
 │   ├── translation/            # Translation services
-│   ├── storage/                # Storage box selection, MinIO pool
+│   ├── storage/                # Storage box selection, MinIO pool (legacy multi-box, unused)
 │   ├── hardware/ hashing/ utils/
 │   └── notifications/          # Notification client
 │
@@ -422,7 +422,8 @@ osint-intelligence-platform/
 | **Ollama (if used)** | CPU inference is bursty and the heaviest consumer | model dependent | Low |
 | **PostgreSQL** | 1-2 cores | 2-4GB | High (writes) |
 | **Redis** | 0.1-0.3 cores | 512MB | Low |
-| **MinIO** | 0.1-0.5 cores | 256MB | High (reads/writes) |
+| **MinIO** (legacy) | 0.1-0.5 cores | 256MB | Low (retired 2026-12-10) |
+| **media-gateway** | 0.1-0.5 cores | 768MB limit (7-day peak about 250 MiB) | Reads of synced media |
 | **Frontend** | 0.1-0.2 cores | 256MB | Low |
 | **Enrichment (per-lane workers)** | 1-3 cores in total | 1-2GB | Medium |
 

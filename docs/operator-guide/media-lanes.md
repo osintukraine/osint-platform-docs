@@ -25,13 +25,23 @@ The media-worker and the processor share one Telegram account, so keep media con
 | `archived` | Downloaded and stored |
 | `failed` | Download failed (retried with backoff) |
 | `unavailable` | Post or media is gone at the source |
-| `expired` | File removed by media retention |
+| `expired` | File no longer stored here: removed by media retention, or lost from the Storage Box and marked by `repair mark-lost` |
+| `partial` | Some files of an album are no longer stored; the rest are shown |
 
-The `messages` rows are the queue; there is no separate Redis stream, so no job is lost between "message saved" and "job queued". Archived files still flow through [media-sync](../developer-guide/services/media-sync.md) to long-term storage.
+The `messages` rows are the queue; there is no separate Redis stream, so no job is lost between "message saved" and "job queued". Archived files still flow through [media-sync](../developer-guide/services/media-sync.md) and the media-gateway to the Storage Box ([Hetzner Storage](hetzner-storage.md)).
 
 ## Telegram embeds
 
-When a message has media that is not archived (pending, failed, unavailable, or lost with old storage) and its channel is public, the feed shows the original post as an embedded Telegram post instead of "No media", with a link to open it on Telegram. Embeds load content from `t.me` in the viewer's browser. The reverse proxy must allow framing it: `Caddyfile.production` and `Caddyfile.security` in `infrastructure/caddy/` already include `https://t.me` in `frame-src`; the `.ory` and `.local` variants do not, so add it there if you embed posts.
+The feed shows the original post as an embedded Telegram post (with a link to open it on Telegram) instead of "No media" when:
+
+- the media is `pending`, `downloading` or `failed`;
+- it is `unavailable` (removed from Telegram), `expired` or `partial`;
+- an archived image or video fails to load in the browser: the frontend hides it (`onError`) and shows the embed.
+
+Private channels cannot be embedded; the post shows a note instead. The logic lives in
+`services/frontend-nextjs/components/TelegramEmbed.tsx`. What analysts see: [Media and Telegram embeds](../user-guide/media-and-telegram-embeds.md).
+
+Embeds load content from `t.me` in the viewer's browser. The reverse proxy must allow framing it: `Caddyfile.production` and `Caddyfile.security` in `infrastructure/caddy/` already include `https://t.me` in `frame-src`; the `.ory` and `.local` variants do not, so add it there if you embed posts.
 
 ## Checking the queue
 

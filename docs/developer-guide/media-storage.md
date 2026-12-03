@@ -1,645 +1,164 @@
 # Media Storage Architecture
 
-This guide covers the technical architecture of the media storage system, including the hybrid local buffer + Hetzner storage design.
+How post media is downloaded, stored, served, kept and recovered. State as of 2026-12-04. Operator runbooks:
+[Hetzner Storage](../operator-guide/hetzner-storage.md) and
+[Media Gateway, Retention & Lost Media](../operator-guide/media-operations.md).
 
 ## Overview
 
-The platform uses a **hybrid storage architecture** designed for:
-
-1. **Fast browser response** - Local SSD buffer for hot files
-2. **Cost-effective scaling** - Hetzner Storage Boxes (~€3.80/TB/month)
-3. **High availability** - Redis-cached routing (99%+ hit rate)
-4. **Zero data loss** - Local buffer first, async sync to Hetzner
-5. **Text first, media later** - With the media lane on (runtime setting `media_lane_enabled`), the processor archives the message text and sets `media_status = 'pending'`; the `media-worker` service claims those rows and downloads the media in the background (`services/processor/src/media_lane.py`, `media_worker.py`). Both paths use the same `MediaArchiver`, so everything below applies to either.
-
-## Architecture Diagram
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         WRITE PATH                                       │
-└─────────────────────────────────────────────────────────────────────────┘
-
-Telegram Message with Media
-         │
-         ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│               Processor / media-worker (MediaArchiver)                    │
-│                                                                          │
-│  1. Download to .tmp/                                                    │
-│     /var/cache/osint-media-buffer/.tmp/{uuid}.tmp                       │
-│                                                                          │
-│  2. Compute SHA-256 hash                                                 │
-│                                                                          │
-│  3. Check deduplication (media_files table)                             │
-│     └── EXISTS? → Return existing record                                │
-│                                                                          │
-│  4. Atomic move to local buffer:                                        │
-│     .tmp/{uuid}.tmp → osint-media/media/ab/cd/abcd1234.jpg             │
-│                                                                          │
-│  5. Insert into media_files:                                            │
-│     - sha256, s3_key, storage_box_id                                    │
-│     - local_path (buffer path)                                          │
-│     - synced_at = NULL (not yet synced)                                 │
-│                                                                          │
-│  6. Queue sync job to Redis: media:sync:pending                         │
-│     { sha256, s3_key, local_path, storage_box_id, file_size }          │
-└──────────────────────────────────────────────────────────────────────────┘
-         │
-         ▼ (async, background worker)
-┌──────────────────────────────────────────────────────────────────────────┐
-│                       Media-Sync Worker                                   │
-│                                                                          │
-│  1. BRPOP from media:sync:pending queue                                 │
-│                                                                          │
-│  2. Upload to MinIO (backed by Hetzner SSHFS)                           │
-│     minio.fput_object(bucket, s3_key, local_path)                       │
-│                                                                          │
-│  3. Verify upload (stat_object, check size)                             │
-│                                                                          │
-│  4. Update database:                                                     │
-│     UPDATE media_files SET synced_at = NOW(), local_path = NULL         │
-│     WHERE sha256 = :sha256                                              │
-│                                                                          │
-│  5. Delete local file (space reclaimed)                                 │
-└──────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    TG[Telegram] --> ML[media lane<br/>processor media-worker] --> BUF[(local buffer<br/>MEDIA_BUFFER_PATH)]
+    BUF -->|media:sync:pending| MS[media-sync]
+    MS -->|rc: copyfile, stat| GW[media-gateway<br/>rclone, SFTP]
+    GW <--> BOX[(Storage Box)]
+    BR[Browser] --> CD[Caddy /media/*]
+    CD -->|tier 1| BUF
+    CD -->|tier 2| GW
+    CD -->|404 / 5xx| API[API media-redirect]
 ```
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         READ PATH                                        │
-└─────────────────────────────────────────────────────────────────────────┘
-
-Browser Request: GET /media/ab/cd/abcd1234.jpg
-         │
-         ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           Caddy                                          │
-│                                                                          │
-│  Layer 1: Local Buffer Check (SSD)                                      │
-│  └── Path: /var/cache/osint-media-buffer/osint-media/media/ab/cd/...   │
-│  └── EXISTS? → Serve directly (< 1ms)                                   │
-│      Header: X-Media-Source: local-buffer                               │
-│                                                                          │
-│  Layer 2: API Redirect (cache miss)                                     │
-│  └── Rewrite: /api/media/internal/media-redirect/ab/cd/abcd1234.jpg    │
-│  └── Proxy to API service                                               │
-└──────────────────────────────────────────────────────────────────────────┘
-         │ (cache miss)
-         ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           API Service                                    │
-│                                                                          │
-│  Layer 3: Redis Cache Lookup                                            │
-│  └── Key: media:route:{sha256}                                          │
-│  └── HIT? → Look up the box's MinIO endpoint, 307 redirect              │
-│                                                                          │
-│  Layer 4: Database Lookup (cache miss)                                  │
-│  └── SELECT storage_box_id FROM media_files WHERE sha256 = :hash       │
-│  └── Populate Redis cache (7-day TTL)                                   │
-│  └── 307 redirect to /minio-{box}/{bucket}/{key}                        │
-└──────────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-    HTTP 307 Redirect → /minio-{box}/osint-media/media/ab/cd/... (Caddy proxies to the box's MinIO)
-```
-
-## Key Components
-
-### 1. Local Buffer
-
-**Location**: `/var/cache/osint-media-buffer/`
-
-**Structure**:
-```
-/var/cache/osint-media-buffer/
-├── osint-media/
-│   └── media/
-│       └── {hash[:2]}/
-│           └── {hash[2:4]}/
-│               └── {hash}.{ext}
-└── .tmp/                        # Atomic download staging
-```
-
-**Purpose**:
-- Fast SSD writes during message processing
-- Instant browser access for newly uploaded media
-- Staging area before async sync to Hetzner
-
-**Code** (`shared/python/media_archiver.py`):
-```python
-# Constants
-MEDIA_BUFFER_PATH = os.environ.get("MEDIA_BUFFER_PATH", "/var/cache/osint-media-buffer")
-LOCAL_BUFFER_ROOT = Path(MEDIA_BUFFER_PATH) / "osint-media"
-LOCAL_BUFFER_TMP = Path(MEDIA_BUFFER_PATH) / ".tmp"
-
-def _get_local_buffer_path(self, sha256: str, extension: str) -> Path:
-    """Generate local buffer path using content-addressed structure."""
-    return LOCAL_BUFFER_ROOT / "media" / sha256[:2] / sha256[2:4] / f"{sha256}{extension}"
-```
-
-### 2. Redis Sync Queue
-
-**Queue Name**: `media:sync:pending`
-
-**Job Format**:
-```json
-{
-  "sha256": "abcd1234567890...",
-  "s3_key": "media/ab/cd/abcd1234567890.jpg",
-  "local_path": "/var/cache/osint-media-buffer/osint-media/media/ab/cd/abcd1234567890.jpg",
-  "storage_box_id": "default",
-  "file_size": 12345,
-  "queued_at": "2024-01-15T12:00:00",
-  "retry_count": 0
-}
-```
-
-**Failed Queue**: `media:sync:failed` (after 3 retries, or immediately on a storage configuration error). `retry_count` is added by the worker when it re-queues a job.
-
-**Code** (`shared/python/media_archiver.py`):
-```python
-async def _queue_sync_job(self, sha256: str, s3_key: str, local_path: str, file_size: int,
-                          storage_box_id: Optional[str] = None):
-    """Queue a media file for background sync to Hetzner storage."""
-    job = {
-        "sha256": sha256,
-        "s3_key": s3_key,
-        "local_path": local_path,
-        "storage_box_id": storage_box_id or self.storage_box_id or "default",
-        "file_size": file_size,
-        "queued_at": datetime.utcnow().isoformat(),
-    }
-    await self.redis.lpush(MEDIA_SYNC_QUEUE, json.dumps(job))
-```
-
-### 3. Media-Sync Worker
-
-**Location**: `services/media-sync/src/worker.py`
-
-**Flow**:
-1. `BRPOP media:sync:pending` (blocking wait)
-2. Upload file to MinIO via `fput_object()`
-3. Verify upload with `stat_object()`
-4. Update `media_files.synced_at` timestamp
-5. Delete local file to reclaim space
-6. On failure: retry up to 3 times, then move to failed queue
-
-**Key Methods**:
-```python
-class MediaSyncWorker:
-    async def process_job(self, job_data: str):
-        """Process a single sync job."""
-        job = json.loads(job_data)
-        sha256 = job["sha256"]
-        s3_key = job["s3_key"]
-        local_path = Path(job["local_path"])
-
-        # Upload to MinIO
-        self.minio.fput_object(
-            bucket_name=MINIO_BUCKET,
-            object_name=s3_key,
-            file_path=str(local_path),
-            content_type=self._guess_mime_type(local_path)
-        )
-
-        # Verify and update
-        stat = self.minio.stat_object(MINIO_BUCKET, s3_key)
-        await self._mark_synced(sha256)
-        local_path.unlink(missing_ok=True)
-
-    async def _mark_synced(self, sha256: str):
-        """Update database to mark file as synced."""
-        async with self.async_session() as session:
-            await session.execute(
-                text("""
-                    UPDATE media_files
-                    SET synced_at = :now, local_path = NULL
-                    WHERE sha256 = :sha256
-                """),
-                {"sha256": sha256, "now": datetime.utcnow()}
-            )
-            await session.commit()
-```
-
-### 4. Redis Route Cache
-
-**Purpose**: Eliminate database lookups for media routing
-
-**Key Format**: `media:route:{sha256}` (the hash taken from the URL path, without directories or extension)
-
-**Value**: Storage box ID (e.g., "default", "russia-1")
-
-**TTL**: 604,800 seconds (7 days). Populated by the API on a cache miss, not by media-sync.
-
-**Code** (`services/api/src/routers/media.py`):
-```python
-# services/api/src/routers/media.py (simplified)
-storage_box = await r.get(f"media:route:{clean_hash}")
-if not storage_box:
-    row = await db.execute(text("SELECT storage_box_id FROM media_files WHERE sha256 = :hash LIMIT 1"), ...)
-    if not row:
-        raise HTTPException(404, f"Media file not found: {clean_hash}")
-    storage_box = row[0] or "default"
-    await r.setex(f"media:route:{clean_hash}", 604800, storage_box)
-
-# Multi-box: the browser fetches the file through Caddy's per-box route
-return RedirectResponse(url=f"/minio-{storage_box}/{MINIO_BUCKET}/{file_hash}", status_code=307)
-```
-
-### 5. Caddy Media Routing
-
-**Location**: `infrastructure/caddy/Caddyfile.ory`
-
-**Strategy**:
-1. **Anti-hotlinking**: requests with a `Referer` from another domain get 403 (no Referer, localhost and `SITE_DOMAIN` are allowed)
-2. **Fast path**: Try local buffer with `file` matcher
-3. **Fallback**: Rewrite to API redirect endpoint
-
-```caddyfile
-handle /media/* {
-    # Set root to local media buffer
-    root * /var/cache/osint-media-buffer/osint-media
-
-    # Matcher: file exists in local buffer (hot path)
-    @local_file file {path}
-
-    # Serve from local buffer if file exists
-    handle @local_file {
-        header Cache-Control "public, max-age=31536000, immutable"
-        header X-Media-Source "local-buffer"
-        file_server
-    }
-
-    # Fallback: API redirect for files not in local buffer
-    handle {
-        rewrite * /api/media/internal/media-redirect{path}
-        reverse_proxy api:8000 {
-            header_up X-Internal-Request "caddy-media-fallback"
-        }
-    }
-}
-```
-
-## Database Schema
-
-### storage_boxes Table
-
-```sql
-CREATE TABLE IF NOT EXISTS storage_boxes (
-    id VARCHAR(50) PRIMARY KEY,                  -- "default", "russia-1", "ukraine-1"
-    hetzner_host VARCHAR(255) NOT NULL,          -- "uXXXXXX.your-storagebox.de"
-    hetzner_user VARCHAR(50) NOT NULL,           -- "uXXXXXX"
-    hetzner_port INTEGER DEFAULT 23,
-    mount_path VARCHAR(255) NOT NULL,            -- "/mnt/hetzner/russia-1"
-    minio_endpoint VARCHAR(255),                 -- Docker service name, e.g. "minio-russia-1"
-    minio_port INTEGER DEFAULT 9000,
-    capacity_gb INTEGER NOT NULL,
-    used_gb INTEGER DEFAULT 0,                   -- legacy
-    used_bytes BIGINT DEFAULT 0,                 -- source of truth
-    reserved_bytes BIGINT DEFAULT 0,             -- in-flight uploads
-    high_water_mark INTEGER DEFAULT 90,          -- % at which writes stop
-    is_readonly BOOLEAN DEFAULT false,
-    priority INTEGER DEFAULT 100,                -- lower = preferred
-    account_region VARCHAR(20) NOT NULL,         -- "russia" or "ukraine"
-    is_active BOOLEAN DEFAULT true,
-    is_full BOOLEAN DEFAULT false,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    last_health_check TIMESTAMP WITHOUT TIME ZONE
-);
-```
-
-### media_files Table (storage columns)
-
-```sql
--- In init.sql's media_files definition (alongside sha256, s3_key, file_size, mime_type, reference_count)
-storage_box_id VARCHAR(50) REFERENCES storage_boxes(id),
-synced_at TIMESTAMP WITHOUT TIME ZONE,       -- NULL = pending sync
-local_path TEXT,                             -- Path in local buffer (until synced)
-last_accessed_at TIMESTAMP WITHOUT TIME ZONE,
-access_count INTEGER DEFAULT 0,
-phash_image BIGINT, phash_video BIGINT,      -- perceptual hashes for duplicate detection
--- Media retention (migration 060)
-deleted_at TIMESTAMP WITH TIME ZONE,         -- removed from the storage box; row kept (dedup, history)
-retention_state VARCHAR(20),                 -- check_pending | live | gone | unchecked
-retention_checked_at TIMESTAMP WITH TIME ZONE,
-
--- Indexes
-CREATE INDEX idx_media_files_pending_sync ON media_files(synced_at) WHERE synced_at IS NULL;
-CREATE INDEX idx_media_files_storage_box ON media_files(storage_box_id);
-```
-
-### Media retention
-
-The media-sync service (`services/media-sync/src/retention.py`) runs a daily retention pass: files whose newest post is older than `media_retention_max_age_days`, or the oldest files once platform media exceeds `media_storage_budget_gb`, become removable. Protected files are kept (private channels, posts in events or validated clusters, high importance, human-reviewed, bookmarked or commented, gone from Telegram). Before deleting, the Telegram worker of the owning account checks that the newest post still carries its media (`media_files.retention_state`: `check_pending`, `live`, `gone`, `unchecked`).
-
-- `media_retention_mode` is `off`, `dry_run` (selection, checks and report only) or `delete`.
-- Every pass is a row in `media_retention_runs` plus a CSV report (`GET /api/admin/media/retention/report`).
-- Removed files get `media_files.deleted_at`; their `message_media` links move to `message_media_expired`, and the frontend shows the Telegram embed instead.
-
-### Video poster frames
-
-`make_poster()` in `shared/python/media_archiver.py` writes a `<name>.poster.jpg` frame next to each archived video (ffmpeg) before the sync job is queued, so it travels with the video. Message pages use it as the `og:image` for link previews.
-
-## API Endpoints
-
-### Internal Media Redirect
-
-**Endpoint**: `GET /api/media/internal/media-redirect/{file_hash:path}`
-
-**Purpose**: Route media requests to appropriate storage (local buffer or Hetzner)
-
-**Flow**:
-1. Extract hash from path (`ab/cd/abcd1234.jpg` → `abcd1234`)
-2. Check Redis cache: `media:route:{hash}`
-3. Cache miss: Query `media_files.storage_box_id`
-4. Cache result (7-day TTL)
-5. Return 307 redirect
-
-**Response Headers**:
-```http
-HTTP/1.1 307 Temporary Redirect
-Location: /minio-russia-1/osint-media/media/ab/cd/abcd1234.jpg
-```
-
-Rate limited per IP by `MEDIA_REDIRECT_RATE_LIMIT` (default 300/min, see [Rate Limiting](rate-limiting.md)); unknown hashes return 404.
-
-### Cache Invalidation
-
-**Endpoint**: `POST /api/media/internal/media-invalidate/{file_hash}`
-
-**Purpose**: Invalidate Redis cache when file is moved or deleted (admin only)
-
-### Cache Statistics
-
-**Endpoint**: `GET /api/media/internal/media-stats`
-
-**Response**:
-```json
-{
-  "cached_files": 15234,
-  "redis_memory_mb": 45.2,
-  "cache_db": 2,
-  "ttl_seconds": 604800,
-  "note": "99%+ hit rate expected after warm-up"
-}
-```
-
-## Performance Characteristics
-
-### Latency Breakdown
-
-| Layer | Cache Hit | Cache Miss | Notes |
-|-------|-----------|------------|-------|
-| **Local Buffer** | <1ms | N/A | SSD read |
-| **Redis Cache** | ~1ms | N/A | In-memory lookup |
-| **Database Query** | N/A | 5-10ms | PostgreSQL SELECT |
-| **SSHFS Read** | N/A | 20-50ms | Network + disk |
-| **Total (Hit)** | 1-2ms | N/A | 99%+ of requests |
-| **Total (Miss)** | N/A | 30-70ms | First access only |
-
-### Expected Cache Hit Rates
-
-| Scenario | Hit Rate | Notes |
-|----------|----------|-------|
-| **Local Buffer** | 80-95% | Recent uploads, hot files |
-| **Redis Cache** | 99%+ | After warm-up period |
-| **Combined** | 99.5%+ | Almost no DB queries |
-
-## Multi-Box Architecture
-
-The platform supports multiple storage boxes with dynamic routing. Each box has:
-
-- **MinIO container**: S3 gateway (`minio-{box_id}`)
-- **SSHFS mount**: Hetzner connection (`/mnt/hetzner/{box_id}`)
-- **Caddy route**: Browser access (`/minio-{box_id}/*`)
-
-### Architecture Diagram
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    MULTI-BOX STORAGE FLOW                                    │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  Processor                      BoxSelector                     MinioClientPool
-     │                               │                                  │
-     │  get_box_for_file(session,   │                                  │
-     │    file_size, region)         │                                  │
-     │─────────────────────────────>│                                  │
-     │                               │                                  │
-     │                    Filter eligible boxes                         │
-     │                    (active, not full, not readonly)             │
-     │                               │                                  │
-     │                    Find boxes within 5%                          │
-     │                    of lowest usage                              │
-     │                               │                                  │
-     │                    Round-robin selection                        │
-     │<─────────────────────────────│                                  │
-     │  StorageBox(id="russia-1")   │                                  │
-     │                               │                                  │
-     │  get_client(session, "russia-1")                                │
-     │────────────────────────────────────────────────────────────────>│
-     │                                                                  │
-     │                               Load endpoint from storage_boxes   │
-     │                               table, create/cache MinIO client  │
-     │<────────────────────────────────────────────────────────────────│
-     │  Minio(endpoint="minio-russia-1:9000")                          │
-     │                                                                  │
-     │  minio.fput_object("osint-media", s3_key, local_path)          │
-     │                                                                  │
-```
-
-### Key Components
-
-#### BoxSelector
-
-Located in `shared/python/storage/box_selector.py`:
-
-```python
-from storage import BoxSelector
-
-selector = BoxSelector()
-
-# Select box for a file (with capacity reservation)
-box = await selector.get_box_for_file(
-    session,
-    file_size_bytes=12345,
-    region="russia"  # Optional: filter by region
-)
-
-# Use box.id for media archival
-```
-
-**Selection Algorithm:**
-
-1. Query eligible boxes (active, not full, not readonly)
-2. Filter boxes below their `high_water_mark` (default 90%)
-3. Find lowest usage percentage
-4. Select all boxes within 5% of lowest
-5. Round-robin among selected boxes
-
-#### MinioClientPool
-
-Located in `shared/python/storage/minio_pool.py`:
-
-```python
-from storage import MinioClientPool
-
-pool = MinioClientPool(
-    access_key=MINIO_ACCESS_KEY,
-    secret_key=MINIO_SECRET_KEY,
-    secure=False,
-    bucket_name="osint-media",
-)
-
-# Get client for specific box (lazy-loaded, cached)
-client = await pool.get_client(session, "russia-1")
-client.fput_object("osint-media", s3_key, local_path)
-
-# Invalidate cache (after config change)
-pool.invalidate("russia-1")  # Specific box
-pool.invalidate()            # All boxes
-```
-
-**Features:**
-
-- Lazy client creation on first access
-- Endpoint caching from `storage_boxes` table
-- Automatic bucket creation if missing
-- Detects endpoint changes and recreates client
-
-### Storage Box Model
-
-Located in `shared/python/models/storage.py`:
-
-```python
-from models.storage import StorageBox
-
-# Key properties
-box.capacity_bytes      # Total capacity in bytes
-box.usage_percent       # Current usage percentage
-box.available_bytes     # Remaining space (excluding reserved)
-box.is_above_water_mark # Usage >= high_water_mark
-box.can_accept_writes   # Eligible for new uploads
-box.minio_url           # Full MinIO endpoint URL
-```
-
-### Adding a New Storage Box
-
-Use the admin script (recommended):
-
-```bash
-./scripts/storage-admin.sh add russia-2 \
-    uXXXXXX.your-storagebox.de \
-    uXXXXXX \
-    /mnt/hetzner/russia-2 \
-    10000 \
-    russia
-
-./scripts/storage-admin.sh regen
-```
-
-Or manually:
-
-```sql
-INSERT INTO storage_boxes (
-    id, hetzner_host, hetzner_user, hetzner_port, mount_path,
-    minio_endpoint, minio_port, capacity_gb, account_region
-)
-VALUES (
-    'russia-2', 'uXXXXXX.your-storagebox.de', 'uXXXXXX', 23,
-    '/mnt/hetzner/russia-2', 'minio-russia-2', 9000, 10000, 'russia'
-);
-```
-
-Then regenerate Caddy routes and Docker Compose:
-
-```bash
-python scripts/generate-caddy-storage-routes.py > infrastructure/caddy/storage-routes.snippet
-python scripts/generate-minio-services.py > docker-compose.storage.yml
-
-# Then start the new MinIO container
-docker-compose -f docker-compose.yml -f docker-compose.storage.yml up -d
-```
-
-`./scripts/storage-admin.sh regen` does both generation steps (it needs `DATABASE_URL` in the environment or `.env`).
-
-### Configuration Generation
-
-Two scripts generate configuration from the `storage_boxes` table:
-
-**`generate-caddy-storage-routes.py`** - Creates Caddy reverse proxy routes:
-
-```caddyfile
-# Auto-generated for russia-1
-handle /minio-russia-1/* {
-    uri strip_prefix /minio-russia-1
-    reverse_proxy minio-russia-1:9000 {
-        header_up Host minio-russia-1:9000
-    }
-    header Cache-Control "public, max-age=31536000, immutable"
-}
-```
-
-**`generate-minio-services.py`** - Creates Docker Compose services:
-
-```yaml
-services:
-  minio-russia-1:
-    image: minio/minio:latest   # generated; pin a release in production
-    command: server /data --console-address ":9001"
-    volumes:
-      - /mnt/hetzner/russia-1:/data
-    profiles: ["multi-storage"]
-```
-
-### Storage Health Task
-
-Located in `services/enrichment/src/tasks/storage_health.py`:
-
-Runs every 5 minutes (`STORAGE_HEALTH_INTERVAL`, seconds) to:
-
-1. Verify SSHFS mounts are responsive
-2. Reconcile `used_bytes` with actual disk usage
-3. Set `is_full` when above the box's high water mark (cleared again 5 points below it)
-4. Record `last_health_check` timestamp
-
-```python
-# Health check metrics exposed to Prometheus
-storage_boxes_checked_total
-storage_boxes_healthy_total
-storage_boxes_unhealthy_total
-```
-
-## Extending the Architecture
-
-### Custom Storage Box Selection
-
-`MediaArchiver._select_storage_box(session, file_size)` (`shared/python/media_archiver.py`) returns a fixed box when `storage_box_id` is set, otherwise asks `BoxSelector.get_box_for_file(session, file_size, region=self.account_region)` and falls back to `"default"` on error. To change the policy, adjust `BoxSelector` (`shared/python/storage/box_selector.py`) rather than the archiver.
-
-### Cache Warming
-
-Pre-populate cache for popular files:
-```python
-async def warm_cache(db, redis, limit=10000):
-    """Warm Redis cache with popular files."""
-    popular = await db.execute(
-        text("""
-            SELECT sha256, storage_box_id
-            FROM media_files
-            WHERE last_accessed_at > NOW() - INTERVAL '7 days'
-            ORDER BY access_count DESC
-            LIMIT :limit
-        """),
-        {"limit": limit}
-    )
-    for sha256, box_id in popular:
-        await redis.setex(f"media:route:{sha256}", 86400, box_id)
-```
-
-## Related Documentation
-
-- [Operator Guide: Hetzner Storage](../operator-guide/hetzner-storage.md) - Single-box setup and maintenance
-- [Operator Guide: Multi-Storage Setup](../operator-guide/multi-storage-setup.md) - Adding multiple storage boxes
-- [Reference: API Endpoints](../reference/api-endpoints.md) - API endpoint reference (includes media endpoints)
-- [Media Sync Service](./services/media-sync.md) - Background sync worker details
-- [Architecture Overview](./architecture.md) - System architecture
+- **Storage Box**: one Hetzner box (10 TB, about EUR 20 a month). Media lives under `osint-platform/osint-media/media/`
+  as plain, content-addressed files: `media/{sha[:2]}/{sha[2:4]}/{sha256}.{ext}`, a video's poster frame next to it
+  (`{sha256}.poster.jpg`). Backups sit under `backup/osint-platform/` on the same box.
+- **No sshfs in the media path.** Media is read and written over SFTP through `media-gateway`. The host still mounts the
+  box with sshfs for media-sync's rollback mode, the repair tool and enrichment-maintenance until 2026-12-10.
+
+| Component | Role | Code |
+|---|---|---|
+| Media lane (`media-worker`) | Downloads media into the buffer, writes `media_files` and `message_media`, queues a sync job | `services/processor/src/media_lane.py`, `shared/python/media_archiver.py` |
+| Local buffer | Recent files on the VM disk, served first by Caddy | `MEDIA_BUFFER_PATH` |
+| `media-sync` | Pops `media:sync:pending`, uploads through the gateway, marks `synced_at`, removes the buffer copy, runs retention | `services/media-sync/src/worker.py`, `box.py`, `gateway.py`, `retention.py` |
+| `media-gateway` | `rclone serve http` of the box over SFTP, read-only, 50 GB VFS cache; rc API for media-sync | `docker-compose.yml`, image `rclone/rclone:1.76.0` |
+| Caddy | `/media/*`: tier 1 buffer, tier 2 gateway, fallback to the API | `infrastructure/caddy/Caddyfile.production` |
+| API media redirect | Last resort: 404 for a deleted row, else 307 to the legacy MinIO route | `services/api/src/routers/media.py` |
+| Frontend | Archived media, otherwise the Telegram embed | `services/frontend-nextjs/components/TelegramEmbed.tsx` |
+| MinIO | Legacy; local `data/minio`, not on the box; retired 2026-12-10 | |
+
+## Write path
+
+1. The processor saves the post with `media_status='pending'`. The media lane claims it, downloads into the buffer
+   under its hash path (deduplicated by sha256), links `message_media`, sets `archived` and pushes a job to
+   `media:sync:pending` (`sha256`, `s3_key`, `local_path`, `storage_box_id`, `file_size`).
+2. media-sync calls `operations/copyfile` on the gateway (`SYNC_MODE=gateway`). Source: the buffer file (the gateway
+   mounts the buffer read-only at the same path). Destination: the key on the box. rclone checks size and md5/sha1;
+   media-sync then `stat`s the key and compares the size.
+3. Only then: `synced_at` is set (bytes counted once in `storage_boxes.used_bytes`), a video's poster is copied, the
+   gateway's listing of that folder is dropped (`vfs/forget`), and the buffer copy is deleted.
+4. On failure a job is retried 3 times and then parked in `media:sync:failed`; the buffer copy stays and tier 1 keeps
+   serving it.
+
+The `Box` abstraction in `services/media-sync/src/box.py` hides the destination:
+
+| Item | Purpose |
+|---|---|
+| `Box` protocol | `size(key)` (None if absent), `put(local, key)` (raises unless the box holds an identical copy), `remove(key)` (missing is not an error) |
+| `FsBox` | Writes through a filesystem path (the sshfs mount): the `filesystem` rollback mode |
+| `GatewayBox` | Calls the gateway's rc API through `gateway.rc_call` |
+| `RcError` | Raised on a non-2xx rc answer |
+| `make_box(mode)` / `as_box(...)` | Build the box for `SYNC_MODE`; `as_box` wraps a path or string |
+
+`gateway.forget(s3_key)` calls `vfs/forget` for the key's folder; outcomes are counted in
+`media_gateway_forget_total{outcome}`.
+
+**Sync modes.** `MEDIA_SYNC_MODE` in compose (becomes `SYNC_MODE`) defaults to `gateway`. The code's own default is
+`filesystem`. `filesystem` is the rollback until 2026-12-10 and `minio` is legacy. `worker.py` defines
+`BOX_MODES = ("filesystem", "gateway")`: retention and the box checks run in both box modes.
+
+## Read path
+
+- **Tier 1, buffer**: files not yet synced, and the minute between upload and clean-up. `X-Media-Source: local-buffer`.
+- **Tier 2, gateway**: every synced file. `X-Media-Source: media-gateway`. First read about 2-3 s over SFTP, cached
+  reads about 0.3 s. `Cache-Control: public, max-age=31536000, immutable`, so tests need a cache-busting query.
+- **Directory cache**: the gateway caches listings for 1 h (`--dir-cache-time=1h`); a file written behind its back
+  would answer 404, so media-sync calls `vfs/forget` after each write or removal.
+- **Fallback**: 404 or 5xx from the gateway goes to `GET /api/media/internal/media-redirect/{hash}`: 404 for a row with
+  `deleted_at` set or unknown, else a 307 to the legacy MinIO route. A gateway container that is down gives 502 for
+  non-buffered media (`MediaGatewayDown`).
+- Caddy redirects the old `/minio-storage/osint-media/media/*` links to `/media/*`.
+
+## Media states and the embed
+
+`messages.media_status`: `pending`, `downloading`, `archived`, `failed`, `unavailable`, `expired`, `partial`.
+`expired` means no longer stored (retention, or lost and marked by `repair mark-lost`); `partial` means some files of
+an album are gone.
+
+`TelegramEmbed.tsx` decides what the reader sees:
+
+- `needsTelegramEmbed(hasMedia, mediaType, mediaStatus, mediaFailed)` is true when the load failed, when a media post has
+  no archived media, or when the status is in `EMBED_STATUSES` (`expired`, `partial`).
+- `hideBrokenMedia(onFailed)` is the `onError` handler of an archived `<img>` or video `<source>`: it hides the element
+  and reports it, so the post switches to the embed.
+- `telegramPostUrl(username, messageId)` builds the `t.me` URL; private channels have no embed.
+
+## Database columns
+
+`storage_boxes` has one production row, `default` (still required; `minio_endpoint` and `minio_port` are legacy).
+`media_files` storage columns:
+
+| Column | Meaning |
+|---|---|
+| `sha256` | Content hash, unique |
+| `s3_key` | The file's key on the box (`media/ab/cd/<sha256>.<ext>`) |
+| `storage_box_id` | FK to `storage_boxes` |
+| `synced_at` | NULL until the file is verified on the box |
+| `local_path` | Buffer path until synced |
+| `deleted_at`, `retention_state`, `retention_checked_at` | Retention (migration 060); `retention_state`: `check_pending`, `live`, `gone`, `unchecked` |
+| `phash_image`, `phash_video` | Perceptual hashes |
+
+## Media retention
+
+`services/media-sync/src/retention.py` runs a daily pass at `media_retention_hour_utc` (03:00 UTC), mode from admin
+settings (`runtime_keys.py`); production runs in `dry_run`.
+
+- Out of the window: the newest post using a file is older than `media_retention_max_age_days`, or the oldest files
+  once platform media exceeds `media_storage_budget_gb` (never younger than `media_retention_min_age_days`).
+- Protected: private channels, posts in events or validated clusters, high importance, human-reviewed, bookmarked or
+  commented, gone from Telegram, channels no account follows.
+- Before deleting, the Telegram worker of the owning account checks that the newest post still carries its media
+  (`retention_state`).
+- `media_retention_mode` is `off`, `dry_run` (selection, checks and report) or `delete`. Every pass is a row in
+  `media_retention_runs` plus a CSV report (`GET /api/admin/media/retention/report`).
+- Removed files get `deleted_at`; their `message_media` links move to `message_media_expired`, the post becomes
+  `expired`, the file is deleted on the box through the gateway and the folder is forgotten.
+- Before `delete`, `content_backfill` must skip posts older than the retention age, or its media backfill would
+  download again what retention removed.
+
+## Lost media and repair
+
+`services/media-sync/src/repair.py` (run as `python -m src.repair`) exposes:
+
+| Command | Module | Purpose |
+|---|---|---|
+| `requeue-failed` | `repair.py` | `media:sync:failed` back to pending |
+| `buffer-reconcile` | `repair.py` | Buffer files that never left: on the box, mark synced; else queue a job |
+| `minio-export` | `minio_recovery.py` | MinIO objects missing from the box go to the buffer (sha256 checked) and are synced |
+| `unwrap-minio-dirs` | `minio_recovery.py` | A box key that is a MinIO directory becomes the plain file inside it |
+| `mark-lost` | `lost_media.py` | Rows absent from the box and the buffer are marked `expired` like retention |
+
+Writing commands take `--apply` and `--expect N` (the dry run's count). The self-healing path is `content_backfill`
+(enrichment-telegram: re-downloads from Telegram the media of a post with a media type and no linked file), then
+`reconcile_healed_media` (drops the `expired` link and sets the post `archived` or `partial`).
+
+## Legacy still in the code
+
+Multi-box routing (`shared/python/storage/box_selector.py`, `minio_pool.py`, `scripts/generate-minio-services.py`,
+`scripts/generate-caddy-storage-routes.py`, the `storage-routes.snippet` Caddy import) is present but unused:
+production has one box, and growing storage means a bigger box. MinIO clients are still built by the API (admin
+exports), the Telegram DR export and restore scripts, shadow-sync, the listener, the processor, enrichment and
+media-sync's `minio` mode; which of these are live is mapped before the 2026-12-10 retirement.
+
+## History
+
+- Until 2026-04: MinIO (S3) in front of per-box storage, with an API redirect per box.
+- 2026-04: `SYNC_MODE=filesystem`, media-sync copying through the host's sshfs mount; Caddy tier 2 read the mount. A
+  remount on 2026-11-25 left the mount dead inside containers and every post image was broken for about 25 h.
+- 2026-12-01 to 04: stack-check with auto-remount; media-gateway; Caddy off the mount; MinIO-era recovery; lost media
+  get the embed.
+- 2026-12-10 (scheduled): MinIO retired; sshfs removed from media-sync and enrichment-maintenance, then from the host.
+
+## Related
+
+- [Media-Sync service](services/media-sync.md)
+- [Rate Limiting](rate-limiting.md)
+- [Hetzner Storage](../operator-guide/hetzner-storage.md)
