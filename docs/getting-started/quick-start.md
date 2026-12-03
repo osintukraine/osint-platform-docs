@@ -49,7 +49,7 @@ DEEPL_API_KEY=YOUR_DEEPL_API_KEY_HERE
 # Change all CHANGE_ME passwords
 POSTGRES_PASSWORD=strong_random_password_here
 REDIS_PASSWORD=another_strong_password_here
-MINIO_ROOT_PASSWORD=strong_minio_admin_password
+MINIO_ROOT_PASSWORD=strong_minio_admin_password   # MinIO is legacy, retired 2026-12-10, but still required
 MINIO_ACCESS_KEY=minio_access_key_here
 MINIO_SECRET_KEY=minio_secret_key_minimum_32_chars_here
 JWT_SECRET_KEY=random_256_bit_key_here
@@ -109,7 +109,7 @@ docker-compose up -d
 
 This will start:
 
-- **Core Infrastructure**: PostgreSQL, Redis, MinIO, Ollama
+- **Core Infrastructure**: PostgreSQL, Redis, MinIO (legacy), Ollama
 - **Application Services**: Listener, Processor, API, Frontend
 - **Optional Services**: Monitoring, enrichment workers, authentication and more (profiles, see below)
 
@@ -149,7 +149,7 @@ docker-compose logs -f <service_name>
 | **API Docs** | http://localhost:8000/docs | No auth required |
 | **NocoDB** | http://localhost:8080 | `NOCODB_ADMIN_EMAIL` / `NOCODB_ADMIN_PASSWORD` from `.env` |
 | **Grafana** (`monitoring` profile) | http://localhost:3001 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` from `.env` |
-| **MinIO Console** | http://localhost:9001 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` from `.env` |
+| **MinIO Console** (legacy) | http://localhost:9001 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` from `.env` |
 
 !!! success "Platform is Running!"
     If you can access http://localhost:3000 and see the frontend, the platform is operational.

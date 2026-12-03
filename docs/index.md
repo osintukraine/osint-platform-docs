@@ -95,7 +95,7 @@ graph LR
     B --> C[Redis Streams]
     C --> D[Processor Workers]
     D --> E[PostgreSQL + pgvector]
-    D --> F[MinIO S3]
+    D --> F[Storage Box via media-gateway]
     E --> G[Enrichment Workers]
     E --> H[API]
     H --> I[Next.js Frontend]

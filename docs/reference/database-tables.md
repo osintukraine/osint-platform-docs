@@ -121,7 +121,7 @@ All Telegram messages after spam filtering.
 - `comments_count` (INTEGER): Number of comments
 - `views` (INTEGER): View count from Telegram
 - `forwards` (INTEGER): Forward count
-- `media_status` (VARCHAR): media lane state: NULL, pending, downloading, archived, failed, unavailable, expired (migration 036)
+- `media_status` (VARCHAR): media lane state: NULL, pending, downloading, archived, failed, unavailable, expired, partial (migration 036; `expired` = retention or lost and marked by `repair mark-lost`, `partial` = some files of an album no longer stored)
 - `media_attempts`, `media_next_attempt_at`, `media_claimed_at`: media-worker retry and claim bookkeeping
 - `album_message_ids` (BIGINT[]): Telegram ids of all items of an album
 - `admin_hidden`, `admin_importance_override`, `admin_topic_override`, `admin_notes` (+ `*_at`/`*_by`): moderator actions from the admin sidebar (migration 027)
@@ -205,12 +205,12 @@ Off-topic or suspected spam held for human review.
 
 Content-addressed media storage (SHA-256 deduplication).
 
-**Purpose**: Stores media files with SHA-256 deduplication. Files archived to MinIO S3.
+**Purpose**: Stores media files with SHA-256 deduplication. Files are stored on the Hetzner Storage Box (served through media-gateway).
 
 **Key Columns**:
 - `id` (SERIAL PRIMARY KEY)
 - `sha256` (VARCHAR(64) UNIQUE): Content hash for deduplication
-- `s3_key` (TEXT): MinIO path (media/{hash[:2]}/{hash[2:4]}/{hash}.ext)
+- `s3_key` (TEXT): the file's key on the Storage Box (media/{hash[:2]}/{hash[2:4]}/{hash}.ext)
 - `file_size` (BIGINT): Bytes
 - `mime_type` (VARCHAR): image/jpeg, video/mp4, etc.
 - `telegram_file_id` (TEXT): Telegram's file reference
@@ -253,7 +253,7 @@ Links messages to media that retention removed (migration 060).
 
 ### `storage_boxes`
 
-Multi-box Hetzner storage configuration.
+Hetzner Storage Box configuration (production has one row, `default`; the multi-box design is legacy).
 
 **Purpose**: Tracks multiple Hetzner Storage Boxes for horizontal scaling with dynamic routing, capacity management, and health monitoring.
 
@@ -262,8 +262,8 @@ Multi-box Hetzner storage configuration.
 - `hetzner_host` (VARCHAR(255)): Storage box hostname (e.g., "uXXXXXX.your-storagebox.de")
 - `hetzner_user` (VARCHAR(50)): Storage box username
 - `hetzner_port` (INTEGER, default 23): SSH port (always 23 for Hetzner)
-- `mount_path` (VARCHAR(255)): Local SSHFS mount point (e.g., "/mnt/hetzner/russia-1")
-- `minio_endpoint` (VARCHAR(255)): Docker MinIO service name (e.g., "minio-russia-1")
+- `mount_path` (VARCHAR(255)): Legacy local SSHFS mount point (e.g., "/mnt/hetzner/russia-1")
+- `minio_endpoint` (VARCHAR(255)): Legacy: Docker MinIO service name (e.g., "minio-russia-1")
 - `minio_port` (INTEGER, default 9000): MinIO port
 - `capacity_gb` (INTEGER): Total capacity in GB
 - `used_gb` (INTEGER, default 0): Legacy usage tracking

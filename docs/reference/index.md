@@ -16,7 +16,7 @@ This reference documentation provides comprehensive details about:
 - **Database**: PostgreSQL 16 + pgvector for semantic search
 - **API**: FastAPI with OpenAPI/Swagger documentation
 - **Message Queue**: Redis Streams for async processing
-- **Object Storage**: MinIO (S3-compatible) for media
+- **Media Storage**: Hetzner Storage Box through media-gateway (rclone, SFTP); MinIO is legacy, retired 2026-12-10
 - **AI**: Self-hosted LLM through an OpenAI-compatible gateway (`LLM_PROVIDER=openai`) or local Ollama; embeddings use all-MiniLM-L6-v2
 - **Tech Stack**: Python 3.11+, Next.js 15 (React 19) on Node.js
 
@@ -24,7 +24,7 @@ This reference documentation provides comprehensive details about:
 
 **Message Processing Flow**:
 ```
-Telegram → Listener → Redis → Processor → PostgreSQL/MinIO → Enrichment → API → Frontend
+Telegram → Listener → Redis → Processor → PostgreSQL/Storage Box → Enrichment → API → Frontend
 ```
 
 **Service Tiers**:
@@ -162,7 +162,7 @@ ORDER BY ts_rank(search_vector, plainto_tsquery('english', 'query')) DESC;
 
 Services are grouped by profile:
 
-- **Default**: Core services (listener, processor, media worker, API, frontend, RSS ingestor, Postgres, Redis, MinIO, Ollama)
+- **Default**: Core services (listener, processor, media worker, API, frontend, RSS ingestor, Postgres, Redis, MinIO (legacy), Ollama)
 - **enrichment-lite / enrichment-standard / enrichment-full**: Background enrichment workers (`enrichment` is a legacy alias)
 - **llm-gateway**: Backlog and gateway-capable batch workers
 - **monitoring**: Prometheus, Grafana, Loki, exporters, notifier, ntfy
@@ -211,7 +211,7 @@ Settings with a runtime key (admin page **Admin, Config, Platform Settings**) ar
 ### Storage Breakdown
 
 - **PostgreSQL**: ~100GB for 1M messages
-- **MinIO**: ~300GB for media archive
+- **Media**: the Storage Box (10 TB); new media arrives at about 20 TB a year, see [capacity](../operator-guide/media-operations.md#capacity-2026-12-03)
 - **Ollama**: ~20GB for models if used (none needed for classification with an LLM gateway; the small `all-minilm` serves search)
 - **Loki**: logs, sized by retention
 - **Monitoring**: ~50GB for metrics (30 days retention)

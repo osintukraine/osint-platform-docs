@@ -39,7 +39,7 @@ A **message** is a single post in a Telegram channel. Messages are the core data
 
 **Storage**:
 - Text stored in PostgreSQL `messages` table
-- Media stored in MinIO (S3-compatible object storage)
+- Media stored in a local buffer and then on a Hetzner Storage Box (served through media-gateway)
 - Content-addressed (SHA-256) to deduplicate identical media
 
 ### Entity
@@ -128,7 +128,7 @@ media/{hash[:2]}/{hash[2:4]}/{hash}.{ext}
 
 Example: `media/a7/3f/a73f82...e91.jpg`
 
-**Storage Backend**: MinIO (S3-compatible)
+**Storage Backend**: local buffer + Hetzner Storage Box via media-gateway (MinIO is legacy, retired 2026-12-10)
 
 ## Processing Concepts
 

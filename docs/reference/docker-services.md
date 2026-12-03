@@ -57,6 +57,9 @@ The platform's containers are organized into functional categories:
 
 ### minio
 
+!!! note "Legacy, retired 2026-12-10"
+    Archived media is on the Storage Box behind [media-gateway](#media-gateway). MinIO only holds a small Feb-2026 remainder and keeps its `MINIO_*` variables required until the retirement.
+
 | Field | Value |
 |-------|-------|
 | **Image** | `pgsty/silo:RELEASE.2026-09-16T00-00-00Z` (S3-compatible MinIO fork) |
@@ -229,8 +232,21 @@ Production uses an external **LLM gateway** (`LLM_PROVIDER=openai`), which is no
 | Field | Value |
 |-------|-------|
 | **Build** | `services/media-sync/Dockerfile` |
-| **Purpose** | Moves archived media from the local buffer to long-term storage (`MEDIA_SYNC_MODE`, default `filesystem`). See [Media Sync](../developer-guide/services/media-sync.md) |
+| **Purpose** | Moves archived media from the local buffer to the Storage Box (`MEDIA_SYNC_MODE`: `gateway` is the compose default; `filesystem` is the rollback until 2026-12-10; `minio` is legacy). Runs media retention. See [Media Sync](../developer-guide/services/media-sync.md) |
 | **Profile** | (none - core) |
+
+### media-gateway
+
+| Field | Value |
+|-------|-------|
+| **Image** | `rclone/rclone:1.76.0` |
+| **Container Name** | `osint-media-gateway` |
+| **Purpose** | `rclone serve http` of the Storage Box over SFTP (read-only for HTTP, 50 GB VFS cache, `--dir-cache-time=1h`); its remote-control API lets media-sync write and delete on the box. See [Media Gateway](../operator-guide/media-operations.md) |
+| **Ports** | None published. `:8080` (HTTP, Caddy tier 2), `:5572` (rc, media-sync) and `:9091` (metrics) on the backend network |
+| **Profile** | `auth` (with Caddy) |
+| **Volumes** | `media_gateway_cache` (cache), SSH key (read-only), `known_hosts` (read-only), the media buffer (read-only) |
+| **Environment** | `HETZNER_HOST`, `HETZNER_USER`, `HETZNER_SSH_KEY`, `MEDIA_GATEWAY_RC_PASS` (required); `HETZNER_PORT`, `MEDIA_GATEWAY_ROOT`, `MEDIA_GATEWAY_CACHE_SIZE` |
+| **Healthcheck** | `wget --spider http://localhost:8080/media/` every 30s |
 
 ### processor-worker-backfill
 
@@ -750,7 +766,7 @@ All authentication services use the `auth` profile.
 
 | Field | Value |
 |-------|-------|
-| **Image** | `asyafiqe/caddy-crowdsec-bouncer:2.7.6` (Caddy with the CrowdSec bouncer) |
+| **Image** | `osint-caddy:2.11.9` (built from `infrastructure/caddy/Dockerfile`: Caddy with the CrowdSec bouncer) |
 | **Container Name** | `osint-caddy` |
 | **Purpose** | Reverse proxy with automatic HTTPS |
 | **Ports** | `80:80` (HTTP, public)<br>`443:443` (HTTPS, public)<br>`127.0.0.1:2019:2019` (Admin API) |
@@ -806,7 +822,8 @@ All authentication services use the `auth` profile.
 |--------|---------|------|
 | `postgres_data` | PostgreSQL database | Docker volume |
 | `redis_data` | Redis persistence | Docker volume |
-| `minio_data` | Declared but unused by default: `minio` mounts `./data/minio` (or `HETZNER_MOUNT_PATH`) | Bind mount |
+| `minio_data` | Declared but unused by default: `minio` (legacy) mounts `./data/minio` (or `HETZNER_MOUNT_PATH`) | Bind mount |
+| `media_gateway_cache` | media-gateway's read cache of Storage Box files (capped by `MEDIA_GATEWAY_CACHE_SIZE`) | Named volume |
 | `telegram_sessions` | Telegram session files | Bind mount (`./telegram_sessions`) |
 | `prometheus_data` | Prometheus metrics | Docker volume |
 | `grafana_data` | Grafana dashboards | Docker volume |
