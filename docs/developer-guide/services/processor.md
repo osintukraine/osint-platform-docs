@@ -24,7 +24,7 @@ graph LR
     C --> E[Processor Worker 2]
     D --> F[PostgreSQL]
     E --> F
-    D --> G[MinIO S3]
+    D --> G[local media buffer]
     E --> G
     F --> H[Enrichment Tasks]
     style D fill:#f9f,stroke:#333,stroke-width:2px
@@ -254,7 +254,9 @@ REDIS_DB=0
 
 Stream and group names are constants in `redis_consumer.py` (`telegram:messages:realtime`, `telegram:messages:backfill`, legacy `telegram:messages`; group `processor-workers`), not environment variables.
 
-### MinIO (Object Storage)
+### MinIO (legacy, retired 2026-12-10)
+
+Media no longer goes through MinIO: the media lane writes to the buffer and media-sync moves files to the Storage Box. The variables below are still read until the retirement.
 
 ```bash
 MINIO_ENDPOINT=minio:9000
@@ -330,8 +332,8 @@ if existing_file:
     existing_file.reference_count += 1
     bytes_saved += existing_file.file_size
 else:
-    # New file - upload to MinIO
-    await _upload_to_minio(temp_path, s3_key, mime_type)
+    # New file - kept in the local buffer; media-sync then moves it to the Storage Box
+    ...  # (legacy snippet: this used to upload to MinIO)
 ```
 
 ### Album Handling
@@ -565,26 +567,25 @@ docker-compose exec ollama ollama pull <your OLLAMA_MODEL>
 
 **Causes**:
 - Telegram flood wait (rate limiting)
-- MinIO connection error
+- media-gateway or media-sync error (media stays in the buffer)
 - Disk space full
 
 **Debug**:
 
 ```bash
-# Check MinIO
-docker-compose logs minio
-curl -I http://localhost:9000/minio/health/live
+# Check media-sync and the gateway
+docker compose logs media-sync media-gateway
 
 # Check disk space
 df -h
 
-# Verify media exists in MinIO
-docker-compose exec minio mc ls local/osint-media/media/
+# Verify the buffer holds files
+ls data/media-buffer/osint-media/media | head
 ```
 
 **Fix**:
 
-Restore the failing dependency (Telegram session, MinIO or disk). Media stays queued in the local buffer until `media-sync` moves it; see [Media Sync](media-sync.md).
+Restore the failing dependency (Telegram session, media-gateway or disk). Media stays queued in the local buffer until `media-sync` moves it; see [Media Sync](media-sync.md).
 
 #### 3. Redis Stream Backlog
 

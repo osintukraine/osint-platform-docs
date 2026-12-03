@@ -41,7 +41,7 @@ This guide covers the platform's architecture, development patterns, and contrib
 | **Message Queue** | Redis Streams | 7.4 |
 | **Frontend** | Next.js 15 / React 19 | 15.5 |
 | **LLM Inference** | OpenAI-compatible gateway (LiteLLM + vLLM); Ollama optional | n/a |
-| **Object Storage** | MinIO | Latest |
+| **Media Storage** | Hetzner Storage Box via media-gateway (rclone); MinIO is legacy, retired 2026-12-10 | rclone 1.76.0 |
 | **Deployment** | Docker Compose | v2 |
 
 **Key Libraries:**

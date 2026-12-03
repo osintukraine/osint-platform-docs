@@ -114,7 +114,7 @@ await adminPost('/api/admin/channels/42/restore', {});
 | `NEXT_PUBLIC_MEDIA_URL` | Client-side (build time) | empty = relative `/media/...` | Override media base URL (CDN) |
 | `NEXT_PUBLIC_BASE_URL` | Client-side (build time) | `http://localhost:3000` | Absolute URLs for OpenGraph tags |
 | `INTERNAL_API_URL` | `next.config.js` rewrites | `http://api:8000` | Dev fallback: proxies `/media/*` to the API |
-| `MINIO_URL` | Server-side | `http://minio:9000/osint-media` | Internal object storage |
+| `MINIO_URL` | Server-side | `http://minio:9000/osint-media` | Legacy (MinIO retired 2026-12-10); media is requested as relative `/media/*` |
 
 !!! warning "NEXT_PUBLIC_* are baked into the bundle"
     Next.js inlines `NEXT_PUBLIC_*` at build time. The frontend `Dockerfile` takes them as build `ARG`s (set under `build.args` in `docker-compose.yml`); changing them in the runtime environment has no effect on browser code. Rebuild: `docker-compose build frontend`.

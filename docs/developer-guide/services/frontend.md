@@ -518,10 +518,10 @@ TailwindCSS breakpoints:
 | Variable | Description | Default | Required |
 |----------|-------------|---------|----------|
 | `NEXT_PUBLIC_API_URL` | API base URL (client-side) | `http://localhost:8000` | Yes |
-| `NEXT_PUBLIC_MINIO_URL` | MinIO media URL (client-side) | `http://localhost:9000/osint-media` | Yes |
+| `NEXT_PUBLIC_MINIO_URL` | Legacy build arg (MinIO retired 2026-12-10); media is requested as relative `/media/*` through Caddy | `http://localhost:9000/osint-media` | No |
 | `NEXT_PUBLIC_BASE_URL` | Frontend base URL (OpenGraph) | `http://localhost:3000` | No |
 | `API_URL` | API URL (server-side) | `http://api:8000` | No |
-| `MINIO_URL` | MinIO URL (server-side) | `http://minio:9000/osint-media` | No |
+| `MINIO_URL` | Legacy MinIO URL (server-side) | `http://minio:9000/osint-media` | No |
 | `INTERNAL_API_URL` | API URL for the `/media/*` rewrite in `next.config.js` | `http://api:8000` | No |
 | `NEXT_PUBLIC_PLATFORM_NAME` | Platform name (compose: `PLATFORM_NAME`) | `OSINT Intelligence Platform` | No |
 | `NEXT_PUBLIC_AUTH_PROVIDER` | Compose: `AUTH_PROVIDER`; `none` disables login UI | `none` | No |
@@ -585,7 +585,7 @@ The frontend exposes no Prometheus endpoint; monitor it through the container he
 **Prerequisites:**
 - Node.js 20+ (the image uses Node 24)
 - Running API service at `http://localhost:8000`
-- Running MinIO at `http://localhost:9000`
+- Media: `/media/*` is served by Caddy in production; locally images may be missing
 
 **Setup:**
 
@@ -656,6 +656,18 @@ NEXT_PUBLIC_API_URL=https://api.example.com npm run build
 └── ...
 ```
 
+## Telegram Embed
+
+`components/TelegramEmbed.tsx` shows the original Telegram post when archived media is missing:
+
+- `needsTelegramEmbed(hasMedia, mediaType, mediaStatus, mediaFailed)`: true when loading failed, when a media post has
+  no archived media, or when `mediaStatus` is in `EMBED_STATUSES` (`expired`, `partial`).
+- `hideBrokenMedia(onFailed)`: `onError` handler for an archived `<img>` or video `<source>`; hides the element and
+  triggers the embed.
+- `telegramPostUrl(username, messageId)`: the `t.me` URL. Private channels get a note instead of an embed.
+
+See [Media Storage](../media-storage.md) for the states.
+
 ## Troubleshooting
 
 ### API Connection Errors
@@ -698,20 +710,15 @@ useEffect(() => {
 
 ### Media Not Loading
 
-**Problem:** Images/videos show broken icons.
+**Problem:** Images/videos show broken icons or the Telegram embed.
 
-**Cause:** MinIO URL not accessible from browser.
+**Cause:** the file is not in the buffer or on the box, or `/media/*` is not served (media-gateway down).
 
 **Solution:**
 
-1. Check `NEXT_PUBLIC_MINIO_URL` is set correctly
-2. Ensure MinIO is accessible at that URL from browser
-3. Check MinIO bucket policy allows public read
-
-```bash
-# Test MinIO access
-curl http://localhost:9000/osint-media/media/test.jpg
-```
+1. Check `docker compose ps media-gateway` and [Media Gateway](../../operator-guide/media-operations.md).
+2. Check the post's `media_status` (`expired` and `partial` show the Telegram embed on purpose).
+3. A file that fails to load in the browser is hidden by `hideBrokenMedia` and replaced by the embed.
 
 ### Build Fails with "Module not found"
 
