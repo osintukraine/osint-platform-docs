@@ -44,6 +44,7 @@ The OSINT Intelligence Platform is a comprehensive system for archiving, enrichi
 4. **[Social Graph Analysis](social-graph.md)** - Analyze channel relationships
 5. **[Notifications](notifications.md)** - Set up push alerts
 6. **[Map Interface](map-interface.md)** - Explore geolocated messages and event clusters
+7. **[Media and Telegram Embeds](media-and-telegram-embeds.md)** - Why a post shows the Telegram embed instead of media
 
 ## Common Workflows
 

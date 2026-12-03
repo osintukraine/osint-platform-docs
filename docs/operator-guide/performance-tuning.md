@@ -187,7 +187,7 @@ docker compose exec redis redis-cli INFO memory | grep used_memory_human
 
 ---
 
-## MinIO (Media Storage) Optimization
+## Media Storage Optimization
 
 ### Content-Addressed Deduplication
 
@@ -202,11 +202,17 @@ docker compose exec postgres psql -U osint_user -d osint_platform \
 
 ### Storage Tiers
 
-For large deployments the platform has built-in tiers: a local SSD media buffer (`MEDIA_BUFFER_PATH`) served directly by Caddy, and Hetzner Storage Boxes behind MinIO for cold files. See [Hetzner Storage](hetzner-storage.md), [Multi-Storage Setup](multi-storage-setup.md) and [Media Lanes](media-lanes.md) (background download so the realtime path stays fast).
+Media has two tiers. A local SSD buffer (`MEDIA_BUFFER_PATH`) is served directly by Caddy; everything already synced
+is served from the Hetzner Storage Box through `media-gateway`, which keeps a 50 GB read cache (`MEDIA_GATEWAY_CACHE_SIZE`).
+First read of an old file takes 2-3 s; cached reads about 0.3 s. Raise the cache size if the same old media is
+requested widely; keep the buffer on SSD. See [Hetzner Storage](hetzner-storage.md),
+[Media Gateway](media-operations.md#media-gateway) and [Media Lanes](media-lanes.md).
 
 ### Cleanup Old Media
 
-Do not move or delete files under the MinIO data directory by hand: the database records each object's key and storage box. Use the media repair tooling instead ([Media Repair](media-repair.md)).
+Do not move or delete media files by hand: the database records each file's key. Old media is removed by media
+retention ([Media retention](media-operations.md#media-retention)); use the [media repair tooling](media-repair.md)
+for inconsistencies.
 
 ---
 

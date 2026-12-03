@@ -30,7 +30,7 @@ The OSINT Intelligence Platform includes a comprehensive monitoring solution bas
 - **AlertManager**: Alert routing and notification delivery
 - **Loki + Promtail**: Centralized log aggregation, queried from Grafana (Explore or the Service Logs dashboard)
 - **ntfy**: Push notification delivery for alerts
-- **Exporters**: PostgreSQL, Redis, cAdvisor, node-exporter (MinIO exposes its own metrics endpoint)
+- **Exporters**: PostgreSQL, Redis, cAdvisor, node-exporter (MinIO, legacy until 2026-12-10, exposes its own metrics endpoint)
 
 **What We Monitor:**
 
@@ -217,7 +217,7 @@ The platform provisions **12 dashboards** from `infrastructure/grafana/dashboard
 - **Active Telegram Channels**: Count of channels being monitored
 - **Redis Queue Depth**: Messages waiting to be processed
 - **Database Size**: PostgreSQL storage usage
-- **MinIO Storage**: Media archive capacity
+- **MinIO Storage** (legacy, retired 2026-12-10): old media bucket; archived media is on the Storage Box
 
 **Refresh Rate**: 30 seconds
 
@@ -411,7 +411,11 @@ The platform provisions **12 dashboards** from `infrastructure/grafana/dashboard
 
 ### 10. MinIO Dashboard (`minio.json`)
 
-**Purpose**: Object storage monitoring.
+!!! note "Legacy"
+    MinIO is retired on 2026-12-10. Archived media is on the Storage Box behind `media-gateway`; see
+    [Media storage signals](#media-storage-signals).
+
+**Purpose**: Legacy object storage monitoring.
 
 **Key Panels:**
 
@@ -671,6 +675,24 @@ increase(enrichment_messages_processed_total[30m]) == 0 and enrichment_queue_dep
 
 ---
 
+## Media Storage Signals
+
+Prometheus scrapes `media-gateway` (`:9091`) and `media-sync` (`:8006`). Grafana dashboard **Recent components** shows
+the media lane, sync, gateway, backups and container memory in one place.
+
+| Signal | Metric | Alert |
+|---|---|---|
+| Gateway up | `up{job="media-gateway"}` | `MediaGatewayDown` |
+| Gateway directory refreshes | `media_gateway_forget_total{outcome}` | `MediaGatewayForgetFailing` (more than 5 failures in 30 min) |
+| Sync jobs | `media_sync_jobs_total{outcome}` | |
+| Last successful sync | `media_sync_last_success_timestamp_seconds` | |
+| Media lane | `media_lane_jobs_total{outcome}` | `MediaLaneFailing`, `MediaLaneStalled` |
+| Whole stack | `osint_stack_check{check}` (every minute) | `StackCheckFailing`, `StackCheckStale` |
+| Nightly backup | `osint_backup_*` | `DatabaseBackupStale`, `DatabaseBackupFailed` |
+| Weekly restore test | `osint_backup_restore_test_*` | `BackupRestoreTestStale`, `BackupRestoreTestFailed` |
+
+Runbooks: [Media Gateway](media-operations.md), [Host Operations](host-operations.md).
+
 ## Alert Rules
 
 Alert rules are defined in `infrastructure/prometheus/rules/alerting_rules.yml` (about 97 alerts: service availability, pipeline, LLM, database, Redis, media, API, host, SLO burn rate, enrichment backlog, DLQ and Telegram account alerts). Recording rules (`osint:*` series) are in `recording_rules.yml`. Only files under `rules/` are loaded.
@@ -716,7 +738,7 @@ curl http://localhost:9198/health   # Enrichment router (each worker has its own
 # Infrastructure services
 docker exec osint-postgres pg_isready -U osint_user -d osint_platform
 docker exec osint-redis redis-cli ping
-curl http://localhost:9000/minio/health/live
+curl http://localhost:9000/minio/health/live   # MinIO, legacy until 2026-12-10
 curl http://localhost:11434/api/tags  # Ollama (search embeddings)
 
 # Monitoring stack

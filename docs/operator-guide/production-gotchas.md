@@ -15,7 +15,7 @@ Hard-won lessons from deploying and operating the OSINT Intelligence Platform. *
 | Frontend calls wrong API | API calls go to localhost in production | [Frontend Build Args](#frontend-build-args) |
 | Need to know what's public | Which endpoints require auth? | [Public vs Authenticated](#public-vs-authenticated-endpoints) |
 | New stack manager | How to use the Python tooling | [Stack Manager](#stack-manager) |
-| Media archival fails silently | No files appearing in MinIO | [Storage Boxes](#storage-boxes-default-entry) |
+| Media archival fails silently | No files appearing on the Storage Box | [Storage Boxes](#storage-boxes-default-entry) |
 | Session file not found | Telegram auth fails after upgrade | [Session Files](#session-file-location-and-names) |
 
 ---
@@ -98,7 +98,7 @@ frontend:
 
 ### Solution
 
-1. Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_BASE_URL` and `NEXT_PUBLIC_MINIO_URL` in `.env` (the compose file passes them as `build.args`)
+1. Set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_BASE_URL` in `.env` (the compose file passes them as `build.args`; `NEXT_PUBLIC_MINIO_URL` is a legacy build arg: media is requested as relative `/media/*` through Caddy)
 2. Rebuild the frontend: `docker compose build frontend`
 3. Restart: `docker compose up -d frontend`
 
@@ -203,8 +203,8 @@ Media archival requires a default storage box entry in the database. Without it,
 
 ### Symptoms
 
-- Messages are processed but media URLs show Telegram CDN (not your MinIO)
-- No files appearing in MinIO storage
+- Messages are processed but media URLs show Telegram CDN (not archived media)
+- No files appearing in the media buffer or on the Storage Box
 - No errors in processor logs (fails silently)
 
 ### Root Cause

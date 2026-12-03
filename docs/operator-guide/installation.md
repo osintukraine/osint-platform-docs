@@ -43,7 +43,7 @@ Plan for the following storage allocation:
 |-----------|----------------|
 | Docker images | ~20GB |
 | PostgreSQL database | 500MB per 100K messages |
-| MinIO media storage | 12-20TB over 3 years (with spam filter) |
+| Media storage (Hetzner Storage Box, 10 TB) | At the current intake about 20 TB a year; see [capacity](media-operations.md#capacity-2026-12-03) |
 | Embedding models (`./data/models`) | under 1GB |
 | Ollama models (if `LLM_PROVIDER=ollama`) | 10-15GB |
 | Logs | 1-2GB/week |
@@ -166,7 +166,7 @@ POSTGRES_USER=osint_user
 # Redis credentials (CHANGE THIS!)
 REDIS_PASSWORD=your_redis_password_here
 
-# MinIO credentials (CHANGE THESE!)
+# MinIO credentials (CHANGE THESE! MinIO is legacy, retired 2026-12-10, but compose still requires them)
 MINIO_ROOT_USER=your_minio_user
 MINIO_ROOT_PASSWORD=your_strong_minio_password_32_chars
 

@@ -149,7 +149,7 @@ The authoritative list is in [Docker Services](../reference/docker-services.md#p
 
 | Profile | Description |
 |---------|-------------|
-| (default) | Core: postgres, redis, minio, ollama (search embeddings), listener, processor-worker, media-worker, media-sync, api, frontend, rss-ingestor |
+| (default) | Core: postgres, redis, minio (legacy), ollama (search embeddings), listener, processor-worker, media-worker, media-sync, api, frontend, rss-ingestor |
 | `enrichment-lite` | CPU-only workers: router, fast-pool, telegram, decision, maintenance, cluster-detection, analytics |
 | `enrichment-standard`, `enrichment-full` | Lite plus the LLM workers (ai-tagging, event-detection, fact-check, geolocation-llm, cluster-validation, rss-validation), plus opensanctions workers and ollama-batch |
 | `llm-gateway` | Workers that use the LLM gateway (backlog-*, AI enrichment) |

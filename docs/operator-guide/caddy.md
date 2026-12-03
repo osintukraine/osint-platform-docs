@@ -83,82 +83,38 @@ Both production files need `DOMAIN` and `CROWDSEC_BOUNCER_API_KEY` in `.env`, an
 | `/grafana/*`, `/prometheus/*`, `/alertmanager/*`, `/ntfy/*` | Oathkeeper | Admin only |
 | `/nocodb/*` | Oathkeeper | Analyst and above |
 | `/dozzle/*`, `/dashy/*` | Oathkeeper | Viewer and above |
-| `/media/*` | Local buffer, Hetzner mount, then API redirect | Public, referer check |
-| `/minio-storage/*` | MinIO | Internal redirect target |
+| `/media/*` | Local buffer, then media-gateway (Storage Box), then API redirect | Public, referer check |
+| `/minio-storage/*` | MinIO (legacy, retired 2026-12-10) | Old links: `/minio-storage/osint-media/media/*` is redirected (301) to `/media/*` |
 | `/platform-docs/*` | MkDocs (`tools`/`docs` profile) | Public |
 | `/health` | Frontend/API health | Public |
 
 ## Media Serving (Hybrid Architecture)
 
-The Ory and production configurations implement a tiered media serving strategy:
+`Caddyfile.production` serves `/media/*` in tiers:
 
-```
-Request: /media/ab/cd/abcdef123456.jpg
-                │
-                ▼
-┌─────────────────────────────────┐
-│  Check local SSD buffer         │
-│  /var/cache/osint-media-buffer  │
-│  (MEDIA_BUFFER_PATH on host)    │
-└─────────────┬───────────────────┘
-              │
-    ┌─────────┴─────────┐
-    │ File exists?      │
-    │                   │
-   YES                  NO
-    │                   │
-    ▼                   ▼
-┌─────────┐     ┌─────────────────┐
-│ Serve   │     │ (production)    │
-│ locally │     │ try Hetzner     │
-│ (fast)  │     │ SSHFS mount,    │
-└─────────┘     │ then rewrite to │
-                │ /api/media/     │
-                │ internal/...    │
-                └────────┬────────┘
-                         │
-                         ▼
-                ┌─────────────────┐
-                │ API checks Redis│
-                │ for storage box │
-                │ routing         │
-                └────────┬────────┘
-                         │
-                         ▼
-                ┌─────────────────┐
-                │ 302 Redirect to │
-                │ Hetzner Storage │
-                └─────────────────┘
+```mermaid
+flowchart TD
+    R[/media/ab/cd/sha256.jpg/] --> H{Referer from another site?}
+    H -->|yes| F[403 Hotlinking not allowed]
+    H -->|no or own domain| T1{File in local buffer?}
+    T1 -->|yes| L[Serve from VM disk<br/>X-Media-Source: local-buffer]
+    T1 -->|no| T2[media-gateway:8080<br/>Storage Box over SFTP<br/>X-Media-Source: media-gateway]
+    T2 -->|404 or 5xx| A[API media-redirect]
+    A -->|row deleted| N[404]
+    A -->|otherwise| M[307 to the legacy MinIO route]
 ```
 
-**Benefits:**
-- Hot files (recently uploaded) served instantly from local SSD
-- Cold files redirected to Hetzner (bandwidth offload)
-- Redis cache gives 99%+ hit rate on routing lookups
-- Content-addressed storage enables aggressive browser caching
+- **Tier 1, local buffer** (`MEDIA_BUFFER_PATH`): files not yet moved to the box. Header `X-Media-Source: local-buffer`.
+- **Tier 2, media-gateway**: every file already on the box. Header `X-Media-Source: media-gateway`. If the gateway
+  container is down, Caddy answers **502** for media that is not in the buffer (alert `MediaGatewayDown`).
+- **Fallback**: a 404 or 5xx from the gateway goes to the API (`/api/media/internal/media-redirect`), which answers 404
+  for a deleted row and otherwise a 307 to the legacy MinIO route.
+- Both tiers send `Cache-Control: public, max-age=31536000, immutable`. Browsers and Cloudflare keep media for a year,
+  so when you test a change with `curl -I`, add a cache-busting query such as `?cb=<unix time>`.
+- Caddy no longer mounts the Storage Box (since 2026-12-02). The Referer check blocks requests whose `Referer` is
+  another site; requests with no Referer pass. Rate limiting for media is not enabled.
 
-**Simplified configuration (`Caddyfile.ory`; `Caddyfile.production` adds a Hetzner mount tier at `/mnt/hetzner-media/osint-media` and a referer-based hotlink block):**
-```caddyfile
-handle /media/* {
-    root * /var/cache/osint-media-buffer/osint-media
-
-    @local_file file {path}
-
-    handle @local_file {
-        header Cache-Control "public, max-age=31536000, immutable"
-        header X-Media-Source "local-buffer"
-        file_server
-    }
-
-    handle {
-        uri strip_prefix /media
-        rewrite * /api/media/internal/media-redirect{uri}
-        reverse_proxy api:8000 {
-            header_up X-Internal-Request "caddy-media-fallback"
-        }
-    }
-}
-```
+Details of the gateway: [Media Gateway, Retention & Lost Media](media-operations.md).
 
 ## Security Headers (Production)
 
@@ -193,7 +149,7 @@ docker compose --profile auth up -d caddy
 
 Editing a mounted Caddyfile: save it, then reload (below) or restart `caddy`. Note that a bind-mounted file replaced by an editor that swaps inodes may need `docker compose up -d --force-recreate caddy`.
 
-After changing `storage_boxes`, regenerate the per-box MinIO routes with `python scripts/generate-caddy-storage-routes.py > infrastructure/caddy/storage-routes.snippet` and add them to the Caddyfile.
+Per-box MinIO routes (`scripts/generate-caddy-storage-routes.py`, `storage-routes.snippet`) belong to the retired multi-box design: present in the repository, unused in production.
 
 ## Direct Service Access (Development)
 

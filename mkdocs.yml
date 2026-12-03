@@ -101,6 +101,7 @@ nav:
       - Social Graph Analysis: user-guide/social-graph.md
       - Map Interface: user-guide/map-interface.md
       - Notifications & Alerts: user-guide/notifications.md
+      - Media & Telegram Embeds: user-guide/media-and-telegram-embeds.md
   - Operator Guide:
       - operator-guide/index.md
       - Installation: operator-guide/installation.md
@@ -108,7 +109,8 @@ nav:
       - Stack Manager: operator-guide/stack-manager.md
       - Caddy Reverse Proxy: operator-guide/caddy.md
       - Hetzner Storage: operator-guide/hetzner-storage.md
-      - Multi-Storage Setup: operator-guide/multi-storage-setup.md
+      - Media Gateway, Retention & Lost Media: operator-guide/media-operations.md
+      - Host Operations: operator-guide/host-operations.md
       - Telegram Setup: operator-guide/telegram-setup.md
       - Telegram Disaster Recovery: operator-guide/telegram-disaster-recovery.md
       - LLM Gateway & Providers: operator-guide/external-llm.md

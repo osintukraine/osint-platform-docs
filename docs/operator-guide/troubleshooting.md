@@ -106,8 +106,8 @@ docker compose exec postgres psql -U osint_user -d osint_platform -c "
   SELECT pg_size_pretty(pg_database_size('osint_platform'));
 "
 
-# MinIO storage usage
-./bin/mc du production/osint-media
+# Media buffer on the VM (archived media itself is on the Storage Box)
+du -sh data/media-buffer
 ```
 
 ---
@@ -694,7 +694,7 @@ docker compose logs processor-worker | grep -i error
 # Common errors:
 # - Database connection failed
 # - LLM timeout (gateway or Ollama)
-# - MinIO media upload failed
+# - media sync / media-gateway errors (see Storage Issues)
 
 # Restart processor
 docker compose restart processor-worker
@@ -942,8 +942,8 @@ docker compose exec postgres psql -U osint_user -d osint_platform -c "
   SELECT pg_size_pretty(pg_database_size('osint_platform'));
 "
 
-# Check MinIO bucket size (mc alias as in Backup & Restore)
-./bin/mc du production/osint-media
+# Check the local media buffer (media is on the Storage Box; see Hetzner Storage)
+du -sh data/media-buffer
 ```
 
 **Solutions:**
@@ -990,17 +990,17 @@ services:
 SELECT pg_size_pretty(pg_total_relation_size('messages'));
 ```
 
-**D. Prune old MinIO media (with caution):**
+**D. Old media:**
 
-```bash
-# Delete media older than 365 days (CAREFUL!)
-./bin/mc rm --recursive --older-than 365d production/osint-media/media/
+Do not delete media by hand (no `mc rm`, `rclone delete` or `rm` on the box): it bypasses the database and the
+protected classes. Old media is removed by media retention, which is controlled by admin settings and currently runs in
+`dry_run`. See [Media retention](media-operations.md#media-retention).
 
-# Verify only old files deleted
-./bin/mc ls production/osint-media/media/ | head -20
-```
+### Issue: MinIO Connection Errors (legacy)
 
-### Issue: MinIO Connection Errors
+!!! note "MinIO is legacy, retired 2026-12-10"
+    Media no longer goes through MinIO. Use this section only for the remaining MinIO clients (admin exports, Telegram DR
+    JSON backups) until the retirement.
 
 **Symptoms:**
 
@@ -1059,6 +1059,41 @@ grep MINIO .env
 # After changing credentials in .env, recreate everything that uses them:
 docker compose up -d --force-recreate minio minio-init processor-worker media-worker api
 ```
+
+### Issue: Post Images Are Broken
+
+**Symptoms:** many posts show the Telegram embed or a broken image; `/media/...` returns 502 or 404.
+
+```bash
+docker compose ps media-gateway                     # must be Up (healthy)
+docker compose logs --tail 50 media-gateway
+infrastructure/host/stack-check.sh                  # includes a media file served through the gateway
+```
+
+- **502 for old media**: the gateway is down (alert `MediaGatewayDown`). `docker compose up -d media-gateway`.
+- **404 for a file just uploaded**: the gateway's 1 h directory cache. media-sync announces new files with `vfs/forget`;
+  see `MediaGatewayForgetFailing` and [Media Gateway](media-operations.md#day-to-day).
+- **Check with a cache-busting query** (`?cb=<unix time>`), because media is cached for a year by browsers and Cloudflare.
+- **Dead mount after a host remount**: recreate the affected containers with `scripts/deploy.sh` and re-run stack-check.
+
+### Issue: Media Sync Backlog (`media:sync:failed`)
+
+**Symptoms:** `media_sync_last_success_timestamp_seconds` is old, buffer disk grows, failed jobs accumulate.
+
+```bash
+docker compose logs --tail 100 media-sync
+docker compose exec -T media-sync python -m src.repair requeue-failed            # dry run
+docker compose exec -T media-sync python -m src.repair requeue-failed --apply    # after fixing the cause
+```
+
+Failed jobs keep their buffer copy, so the media is still served. Fix the cause first (gateway down, wrong
+`MEDIA_GATEWAY_RC_PASS`, box full or unreachable). See [Media Repair](media-repair.md).
+
+### Issue: Stack Check Failing
+
+`StackCheckFailing` means one named check in `osint_stack_check{check}` is 0. Run
+`infrastructure/host/stack-check.sh` on the VM; it prints each failing check (container unhealthy, orphan proxy, a media
+file not served through the gateway, API or frontend). See [Host Operations](host-operations.md#stack-check).
 
 ---
 

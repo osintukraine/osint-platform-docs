@@ -11,7 +11,7 @@ This guide covers everything needed to deploy and operate the platform in produc
 - [Installation](installation.md) - Deploy the platform using Docker Compose
 - [Configuration](configuration.md) - Configure services and environment variables
 - [Telegram Setup](telegram-setup.md) - Configure Telegram monitoring and session management
-- [Hetzner Storage](hetzner-storage.md) - Offsite storage redundancy with Hetzner Storage Box
+- [Hetzner Storage](hetzner-storage.md) - Primary media storage on a Hetzner Storage Box, served through media-gateway
 - [Monitoring & Metrics](monitoring.md) - Monitor health, performance, and metrics
 - [Scaling](scaling.md) - Scale workers and services as demand grows
 - [Performance Tuning](performance-tuning.md) - Optimize Ollama, PostgreSQL, Redis
@@ -57,7 +57,7 @@ The platform consists of containerized services organized into functional layers
 └─────────────────────────────────────────┘
              ↓ ↑
 ┌─────────────────────────────────────────┐
-│  DATA (PostgreSQL, Redis, MinIO)        │
+│  DATA (PostgreSQL, Redis, Storage Box)  │
 └─────────────────────────────────────────┘
              ↓ ↑
 ┌─────────────────────────────────────────┐
@@ -67,7 +67,7 @@ The platform consists of containerized services organized into functional layers
 
 The service list, profiles and ports are maintained in one place: [Docker Services](../reference/docker-services.md). In short:
 
-- **Always on**: postgres, redis, minio, ollama (search embeddings), listener, processor-worker, media-worker, media-sync, api, frontend, rss-ingestor.
+- **Always on**: postgres, redis, minio (legacy, retired 2026-12-10), ollama (search embeddings), listener, processor-worker, media-worker, media-sync, api, frontend, rss-ingestor.
 - **Profiles** add enrichment workers (`enrichment-lite`, `-standard`, `-full`), the LLM gateway workers (`llm-gateway`), monitoring, authentication, OpenSanctions and tools.
 - Configuration layers (`.env` and admin settings) are explained in [Configuration](configuration.md#three-tier-configuration).
 
@@ -256,7 +256,7 @@ This guide is maintained in the `osint-platform-docs` repository. To suggest imp
 
     ---
 
-    Offsite storage redundancy with Hetzner Storage Box
+    Primary media storage on a Hetzner Storage Box, served through media-gateway
 
     [:octicons-arrow-right-24: Storage Guide](hetzner-storage.md)
 
