@@ -119,6 +119,7 @@ nav:
       - Media Lanes & Embeds: operator-guide/media-lanes.md
       - Embedding Models: operator-guide/model-provisioning.md
       - Monitoring & Metrics: operator-guide/monitoring.md
+      - External Monitoring: operator-guide/external-monitoring.md
       - Backup & Restore: operator-guide/backup-restore.md
       - Performance Tuning: operator-guide/performance-tuning.md
       - Scaling: operator-guide/scaling.md

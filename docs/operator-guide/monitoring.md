@@ -93,6 +93,11 @@ The OSINT Intelligence Platform includes a comprehensive monitoring solution bas
 
 ---
 
+!!! tip "Monitoring from another machine"
+    The stack below runs on the platform server, so it cannot alert when that server fails. See
+    [External Monitoring](external-monitoring.md) to evaluate the rules and send the alerts from another machine
+    (`MONITORING_MODE`), including an alert when the platform goes silent.
+
 ## Accessing Monitoring Tools
 
 ### Grafana (Primary Dashboard UI)
